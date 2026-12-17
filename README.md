@@ -2,7 +2,7 @@
 
 Choose your primary LTE cell in LuCI or over SSH while keeping carrier aggregation available.
 
-## Compatibility
+## Tested on
 
 MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) named `lte`.
 
