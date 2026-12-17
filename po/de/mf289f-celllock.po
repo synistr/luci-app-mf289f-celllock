@@ -54,8 +54,17 @@ msgstr "Zelltest gestartet"
 msgid "Check both numbers."
 msgstr "Prüfe beide Zahlen."
 
-msgid "Check the MF289F, Vodafone DE B05 modem and QMI interface “lte” on /dev/cdc-wdm0."
-msgstr "Prüfe das MF289F, die Modemversion Vodafone DE B05 und die QMI-Schnittstelle „lte“ an /dev/cdc-wdm0."
+msgid "Cannot read the modem firmware version."
+msgstr "Die Firmwareversion des Modems lässt sich nicht auslesen."
+
+msgid "Check the MF289F modem and QMI interface “lte” on /dev/cdc-wdm0."
+msgstr "Prüfe das MF289F-Modem und die QMI-Schnittstelle „lte“ an /dev/cdc-wdm0."
+
+msgid "Untested modem firmware. Automatic recovery may fail."
+msgstr "Ungetestete Modem-Firmware. Die automatische Wiederherstellung kann fehlschlagen."
+
+msgid "Use anyway"
+msgstr "Trotzdem verwenden"
 
 msgid "Check your connection now. Without confirmation the router returns to %s."
 msgstr "Prüfe jetzt die Verbindung. Ohne Bestätigung kehrt der Router zur vorherigen Auswahl zurück (%s)."

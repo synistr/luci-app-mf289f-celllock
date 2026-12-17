@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 endif
 
 PKG_NAME:=luci-app-mf289f-celllock
-PKG_VERSION:=0.2.0
+PKG_VERSION:=0.2.1
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 PKG_BUILD_DEPENDS:=luci-base/host
@@ -16,7 +16,7 @@ define Package/luci-app-mf289f-celllock
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
-  TITLE:=LTE cell selection for ZTE MF289F (Vodafone DE B05)
+  TITLE:=LTE cell selection for ZTE MF289F
   URL:=https://github.com/synistr/luci-app-mf289f-celllock
   PKGARCH:=all
   DEPENDS:=+luci-base +rpcd +bash +coreutils-timeout +flock +jsonfilter +sms-tool +uqmi

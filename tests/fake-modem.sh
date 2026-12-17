@@ -5,6 +5,7 @@ link_up() { return 0; }
 reachable() { [[ ! -e /tmp/down ]]; }
 at() {
     case "$1" in
+      'AT+CGMR') cat /tmp/simfw ;;
       'AT+ZNLOCKBAND?') echo '+ZNLOCKBAND: 20880800c1,2000000400380' ;;
       'AT+ZCELLINFO?') echo '+ZCELLINFO: 10000, 110, LTE B1, 100' ;;
       'AT+ZCAINFO?') echo '+ZCAINFO: 110, 1, 42, 100, 20.0; 210, 2, 28, 9460, 10.0;' ;;

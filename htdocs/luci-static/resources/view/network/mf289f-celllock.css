@@ -21,7 +21,7 @@
 }
 .mf-cell .cl-card h3 { margin: 0; padding: 0; border: 0; font-size: 1.12rem; }
 .mf-cell .cl-note, .mf-cell .cl-trial { background: var(--cl-fill); border-left: 4px solid var(--cl-accent); }
-.mf-cell .cl-note { padding: .8rem 1rem; }
+.mf-cell .cl-note { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: .8rem 1rem; overflow-wrap: anywhere; }
 .mf-cell .cl-metrics, .mf-cell .cl-bands {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.5rem), 1fr));

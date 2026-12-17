@@ -67,6 +67,7 @@ sh /tmp/install
 sleep 2
 test "$(mf289f-cell-ui status | jsonfilter -e '@.state.reason')" = unsupported
 cli=mf289f-cell-ui
+if "$cli" allow-firmware; then exit 1; fi
 service=/etc/init.d/$cli
 check() {
     for delay in 1 2 3 4 5 6 7 8 9 10; do
@@ -84,9 +85,17 @@ cat /fake-modem.sh >> /usr/libexec/mf289f-celllock/modem.sh
 rm -f /tmp/down
 echo 00 > /tmp/simcell
 echo c100088820000000 > /tmp/simmask
+echo TEST_B06 > /tmp/simfw
 "$service" start
 sleep 1
+check reason untested
+check firmware TEST_B06
+if "$cli" test 100 110 2>/tmp/warning; then exit 1; fi
+grep -q 'allow-firmware' /tmp/warning
+test "$(cat /tmp/simcell)" = 00
+"$cli" allow-firmware
 check phase ready
+test "$(cat /tmp/simcell)" = 00
 check canExtend true
 "$cli" test 100 110 --band 3
 check phase trial
@@ -106,6 +115,9 @@ check managed false
 check notice cleared
 test "$(cat /tmp/simcell)" = 00
 test "$(cat /tmp/simmask)" = c100088820000000
+echo BD_VDFDEMF289F1V1.0.0B05 > /tmp/simfw
+check firmware BD_VDFDEMF289F1V1.0.0B05
+check phase ready
 "$cli" test 100 110 --band 3
 check phase trial
 touch /tmp/down

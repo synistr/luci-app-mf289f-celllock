@@ -6,6 +6,8 @@ Choose your primary LTE cell in LuCI or over SSH while keeping carrier aggregati
 
 MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) named `lte`.
 
+For other modem versions, select **Use anyway** in LuCI or run `mf289f-cell-ui allow-firmware` over SSH. Automatic recovery may fail on untested firmware.
+
 ## Install
 
 Run as root over SSH. This verifies the installer and adds a signed feed whose key APK trusts system-wide.

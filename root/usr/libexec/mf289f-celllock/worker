@@ -11,6 +11,7 @@ journal=/etc/mf289f-cell-ui.state
 kind=idle before=00 target=00 prior=0 policy=- previous_policy=-
 phase=starting notice='' reason='' current='' serving='' carriers_json='' online=false
 active='' saved='' link=false responsive=false band_error=false
+firmware='' allowed_fw=''
 deadline=0 lost=0 nocamp=0 generation='' last_key='' next=0 stop=0
 last_notice='' notice_until=0 last_reason='' retried=false retry_at=0 failures=0
 clock() {
@@ -37,14 +38,15 @@ event() {
     } > "$run/events.new" && mv -f "$run/events.new" "$run/events"
 }
 
-# Flash writes occur only on ownership changes. The two optional policies hold
-# the saved masks and selected bands for the tested and previous locks.
+# Remember an untested revision across service restarts only while responsible
+# for a lock or rollback. Leave the existing B05 record format unchanged.
 save_record() {
-    local mode=$1 old=$2 new=$3 owner=$4 mask=${5:--} previous=${6:--}
+    local mode=$1 old=$2 new=$3 owner=$4 mask=${5:--} previous=${6:--} grant=''
     if [[ $mode == idle ]]; then
         rm -f "$journal" || return 1
     else
-        printf '%s %s %s %s %s %s\n' "$mode" "$old" "$new" "$owner" "$mask" "$previous" > "$journal.new" &&
+        if [[ $firmware != "$FW" ]] && firmware_allowed; then grant=" fw=$firmware"; fi
+        printf '%s %s %s %s %s %s%s\n' "$mode" "$old" "$new" "$owner" "$mask" "$previous" "$grant" > "$journal.new" &&
             mv -f "$journal.new" "$journal" || return 1
     fi
     sync
@@ -53,8 +55,8 @@ save_record() {
 
 load_record() {
     [[ -e $journal ]] || return 0
-    local mode old new owner mask previous extra
-    read -r mode old new owner mask previous extra < "$journal" &&
+    local mode old new owner mask previous grant extra
+    read -r mode old new owner mask previous grant extra < "$journal" &&
         [[ $mode =~ ^(trial|managed|clear)$ && $owner =~ ^[01]$ && -z $extra ]] &&
         valid_list "$old" && valid_list "$new" && [[ $new != 00 ]] || return 1
     # r1/r2 stored four fields and never owned a temporary mask.
@@ -66,11 +68,15 @@ load_record() {
     elif [[ $owner == 1 && $old == 00 ]]; then
         return 1
     fi
+    if [[ -n $grant ]]; then
+        [[ $grant == fw=* ]] && valid_firmware "${grant#fw=}" || return 1
+    fi
+    allowed_fw=${grant#fw=}
     kind=$mode before=$old target=$new prior=$owner policy=$mask previous_policy=$previous
 }
 
 publish() {
-    local key="$phase/$kind/$current/$reason/$policy" managed=false extra=0 available=false
+    local key="$phase/$kind/$current/$reason/$policy/$firmware" managed=false extra=0 available=false
     clock
     if [[ $last_reason != "$reason" ]]; then
         if [[ -n $reason ]]; then event "$reason"; else event resumed; fi
@@ -93,6 +99,7 @@ publish() {
         printf '%s %s %s %s ' "$now" "$deadline" "$phase" "$generation"
         printf '{"phase":"%s","generation":"%s","reason":"%s","notice":"%s","online":%s,"managed":%s,' \
             "$phase" "$generation" "$reason" "$notice" "$online" "$managed"
+        printf '"firmware":"%s",' "$firmware"
         printf '"lock":%s,"serving":%s,"target":%s,"previous":%s,"carriers":[%s],' \
             "$(cell_json "$current")" "$(cell_json "$serving")" "$(cell_json "$target")" \
             "$(cell_json "$before")" "$carriers_json"
@@ -108,8 +115,9 @@ read_nas() (
 
 snapshot() {
     local response
-    reason='' current='' serving='' carriers_json='' online=false responsive=false link=false active='' saved=''
+    reason='' firmware='' current='' serving='' carriers_json='' online=false responsive=false link=false active='' saved=''
     compatible || { reason=unsupported; return 1; }
+    firmware=$(modem_firmware) || { reason=unidentified; return 1; }
     response=$(at 'AT+ZCELLINFO?') || :
     [[ $response == *+ZCELLINFO:* || $response == *OK* || $response == *ERROR* ]] && responsive=true
     serving=$(serving_cell "$response") || serving=''
@@ -119,6 +127,7 @@ snapshot() {
     active=$(read_nas 3400) || active=''
     saved=$(saved_mask) || saved=''
     if legacy_active; then reason=legacy; return 1; fi
+    firmware_allowed || { reason=untested; return 1; }
     if [[ $link == true ]] && reachable; then online=true; fi
     return 0
 }
@@ -316,12 +325,24 @@ evaluate() {
 
 process_request() {
     local op key freq pci band extra previous=$current proposed
+    local previous_fw=$firmware previous_reason=$reason
     read -r op key freq pci band extra < "$run/request" || return
     [[ $key == "$generation" && ${band:-0} =~ ^(0|[1-9][0-9]?)$ && -z $extra ]] || { notice=stale; return; }
     snapshot || :
     clock
     if [[ $op == restore && $kind == trial ]]; then notice=restored; recover; return; fi
-    if [[ -n $reason || $previous != "$current" ]]; then notice=stale; return; fi
+    if [[ $previous_fw != "$firmware" || $previous != "$current" ]]; then notice=stale; return; fi
+    if [[ $op == allow && $previous_reason == untested && $reason == untested &&
+          ( $phase == blocked || $phase == recovery ) ]]; then
+        allowed_fw=$firmware
+        if [[ $kind != idle ]] && ! save_record "$kind" "$before" "$target" "$prior" "$policy" "$previous_policy"; then
+            allowed_fw='' reason=storage
+            return
+        fi
+        phase=starting reason='' notice=''
+        return
+    fi
+    if [[ -n $reason ]]; then notice=stale; return; fi
     notice=''
     case "$phase/$op" in
         ready/test)

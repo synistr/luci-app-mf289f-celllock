@@ -1,4 +1,4 @@
-# Bash library for the integrated Vodafone DE B05 modem.
+# Bash library for the integrated MF289F modem.
 # Raw NAS operations are private to the worker. Hold qmi.lock across each exchange.
 QMI=/dev/cdc-wdm0
 TTY=/dev/ttyUSB1
@@ -94,7 +94,7 @@ at() {
 }
 
 compatible() {
-    local usb model
+    local usb
     usb=$(readlink -f /sys/class/usbmisc/cdc-wdm0/device/..) || return 1
     [[ $(cat /tmp/sysinfo/board_name 2>/dev/null) == zte,mf289f &&
        -c $QMI && -c $TTY && -n $usb &&
@@ -102,9 +102,30 @@ compatible() {
        $(readlink -f /sys/class/net/wwan0/device) == "$usb"/* &&
        $(cat "$usb/idVendor") == 19d2 &&
        $(cat "$usb/idProduct") == 1432 ]] || return 1
-    [[ $(uci -q get network.lte.proto) == qmi && $(uci -q get network.lte.device) == "$QMI" ]] || return 1
-    model=$(at 'AT+CGMR') || return 1
-    grep -Fxq "$FW" <<<"$model"
+    [[ $(uci -q get network.lte.proto) == qmi && $(uci -q get network.lte.device) == "$QMI" ]]
+}
+
+# Keep the revision a single, unambiguous token in snapshots and recovery records.
+valid_firmware() {
+    local LC_ALL=C
+    [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._+/-]{0,95}$ && $1 == *[0-9]* ]]
+}
+
+modem_firmware() {
+    local response line revision=''
+    response=$(at 'AT+CGMR') || return 1
+    while read -r line; do
+        case "$line" in ''|AT+CGMR|OK) continue ;; esac
+        if [[ $line =~ ^\+CGMR:[[:space:]]*(.*)$ ]]; then line=${BASH_REMATCH[1]}; fi
+        if [[ $line == \"*\" ]]; then line=${line:1:-1}; fi
+        [[ -z $revision ]] && valid_firmware "$line" || return 1
+        revision=$line
+    done <<< "$response"
+    [[ -n $revision ]] && printf '%s\n' "$revision"
+}
+
+firmware_allowed() {
+    [[ -n $firmware && ( $firmware == "$FW" || $firmware == "$allowed_fw" ) ]]
 }
 
 legacy_active() {
@@ -177,7 +198,7 @@ lock_modem() {
     flock -w 5 8 || return 1
     exec 9>/var/lock/qmi.lock || return 1
     flock -w 5 9 || return 1
-    compatible && ! legacy_active
+    compatible && ! legacy_active && firmware_allowed && [[ $(modem_firmware) == "$firmware" ]]
 }
 
 # Only release our own NAS client. Always attempt radio and interface recovery.
