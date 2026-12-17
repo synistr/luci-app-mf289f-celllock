@@ -1,0 +1,74 @@
+name: Check and publish the MF289F feed
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          bash tests/backend.sh
+          node --check htdocs/luci-static/resources/view/network/mf289f-celllock.js
+          scripts/tools.sh
+          tests/feed.sh
+          tests/openwrt.sh
+
+  publish:
+    needs: checks
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    concurrency: mf289f-pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/tools.sh
+      - name: Check release order
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          if [[ -n "$previous" && $(.tools/apk.static version -t "${previous#v}" "${GITHUB_REF_NAME#v}") != '<' ]]; then
+            echo "Release must be newer than $previous" >&2
+            exit 1
+          fi
+      - name: Build and verify with the release key
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          FEED_SIGNING_KEY: ${{ secrets.FEED_SIGNING_KEY }}
+          FEED_KEY_SHA256: ${{ vars.FEED_KEY_SHA256 }}
+        run: |
+          set -euo pipefail
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$FEED_SIGNING_KEY" > "$key"
+          unset FEED_SIGNING_KEY
+          SIGNING_KEY="$key" scripts/feed.sh
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: dist/feed
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Publish the verified APK and pinned installation command
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file dist/release.md dist/feed/*

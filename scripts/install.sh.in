@@ -1,0 +1,46 @@
+#!/bin/sh
+# Rendered by feed.sh. Run on OpenWrt 25.12 after checking the installer hash.
+set -eu
+umask 022
+feed='@FEED@'
+key_hash='@KEY_SHA256@'
+key=/etc/apk/keys/mf289f-celllock.pem
+repo=/etc/apk/repositories.d/mf289f-celllock.list
+[ "$(id -u)" = 0 ] && command -v apk >/dev/null || { echo 'Run as root on OpenWrt with apk.' >&2; exit 1; }
+[ "$(cat /tmp/sysinfo/board_name)" = zte,mf289f ] || { echo 'Expected a ZTE MF289F.' >&2; exit 1; }
+work=$(mktemp -d)
+new_key=0 new_repo=0
+cleanup() {
+    rm -rf "$work"
+    if [ "$new_repo" = 1 ]; then rm -f "$repo"; fi
+    if [ "$new_key" = 1 ]; then rm -f "$key"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+check_key() {
+    echo "$key_hash  $1" | sha256sum -c - >/dev/null || {
+        echo 'Unexpected feed key. Check the published fingerprint.' >&2
+        exit 1
+    }
+}
+if [ -e "$repo" ] && [ "$(cat "$repo")" != "$feed/packages.adb" ]; then
+    echo "Another feed already uses $repo" >&2
+    exit 1
+fi
+if [ -e "$key" ]; then
+    check_key "$key"
+else
+    wget -O "$work/key" "$feed/mf289f-celllock.pem"
+    check_key "$work/key"
+    new_key=1
+    cp "$work/key" "$key"
+fi
+if [ ! -e "$repo" ]; then
+    new_repo=1
+    echo "$feed/packages.adb" > "$repo"
+fi
+apk update
+apk add luci-app-mf289f-celllock
+apk upgrade luci-app-mf289f-celllock
+new_repo=0 new_key=0
+echo 'Open LuCI → Network → LTE cell lock.'

@@ -1,19 +1,23 @@
+ifndef STANDALONE
 include $(TOPDIR)/rules.mk
+endif
 
 PKG_NAME:=luci-app-mf289f-celllock
-PKG_VERSION:=0.1.0
-PKG_RELEASE:=2
+PKG_VERSION:=0.2.0
+PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 PKG_BUILD_DEPENDS:=luci-base/host
 
+ifndef STANDALONE
 include $(INCLUDE_DIR)/package.mk
+endif
 
 define Package/luci-app-mf289f-celllock
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=LTE cell selection for ZTE MF289F (Vodafone DE B05)
-  URL:=https://github.com/synistr/zte-openwrt-flasher
+  URL:=https://github.com/synistr/luci-app-mf289f-celllock
   PKGARCH:=all
   DEPENDS:=+luci-base +rpcd +bash +coreutils-timeout +flock +jsonfilter +sms-tool +uqmi
 endef
@@ -27,10 +31,11 @@ define Build/Compile
 endef
 
 define Package/luci-app-mf289f-celllock/install
-	$(INSTALL_DIR) $(1)/etc/init.d $(1)/usr/libexec/mf289f-celllock $(1)/usr/libexec/rpcd
+	$(INSTALL_DIR) $(1)/etc/init.d $(1)/usr/sbin $(1)/usr/libexec/mf289f-celllock $(1)/usr/libexec/rpcd
 	$(INSTALL_BIN) ./root/etc/init.d/mf289f-cell-ui $(1)/etc/init.d/
+	$(INSTALL_BIN) ./root/usr/sbin/mf289f-cell-ui $(1)/usr/sbin/
 	$(INSTALL_BIN) ./root/usr/libexec/mf289f-celllock/worker $(1)/usr/libexec/mf289f-celllock/
-	$(INSTALL_DATA) ./root/usr/libexec/mf289f-celllock/modem.sh $(1)/usr/libexec/mf289f-celllock/
+	$(INSTALL_DATA) ./root/usr/libexec/mf289f-celllock/*.sh $(1)/usr/libexec/mf289f-celllock/
 	$(INSTALL_BIN) ./root/usr/libexec/rpcd/mf289f.celllock $(1)/usr/libexec/rpcd/
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/*.json $(1)/usr/share/luci/menu.d/
@@ -42,7 +47,17 @@ endef
 
 define Package/luci-app-mf289f-celllock/postinst
 #!/bin/sh
-[ -n "$${IPKG_INSTROOT}" ] || /etc/init.d/rpcd reload
+[ -n "$${IPKG_INSTROOT}" ] || {
+	if [ "$${PKG_UPGRADE}" = 1 ]; then
+		if /etc/init.d/mf289f-cell-ui enabled; then
+			/etc/init.d/mf289f-cell-ui restart || exit 1
+		else
+			/etc/init.d/mf289f-cell-ui stop
+		fi
+	fi
+	rm -f /tmp/luci-indexcache.*
+	/etc/init.d/rpcd reload
+}
 exit 0
 endef
 
