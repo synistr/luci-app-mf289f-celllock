@@ -44,6 +44,15 @@ For future updates, use LuCI or run \`apk update && apk upgrade luci-app-mf289f-
 Public key SHA-256 \`$digest\`
 NOTES
 )
+# The README pins the installer bytes, which include the public key fingerprint.
+if [[ $feed == https://synistr.github.io/luci-app-mf289f-celllock ]]; then
+    command_line=$(grep '^(f=' "$work/release.md")
+    if ! grep -Fxq "$command_line" README.md; then
+        echo 'Update the install command in README.md before releasing:' >&2
+        echo "$command_line" >&2
+        exit 1
+    fi
+fi
 rm -rf dist/feed
 mv "$out" dist/feed
 mv "$work/release.md" dist/release.md
