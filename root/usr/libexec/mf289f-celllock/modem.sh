@@ -29,7 +29,7 @@ cell_json() {
 
 # Accept only a complete QMUX response for our own NAS client and transaction.
 parse_reply() {
-    local h=$1 cid=$2 msg=$3 pos=26 tag n v result='' list=''
+    local h=$1 cid=$2 msg=$3 pos=26 tag n v result='' list='' mask=''
     [[ $h =~ ^[0-9a-f]{40,}$ && $h == 01????8003"$cid"020100"$msg"* ]] || return 1
     (( (16#${h:4:2}${h:2:2} + 1) * 2 == ${#h} &&
         16#${h:24:2}${h:22:2} * 2 + 26 == ${#h} )) || return 1
@@ -44,19 +44,27 @@ parse_reply() {
         case "$tag" in
             02) [[ -z $result && $v == 00000000 ]] || return 1; result=$v ;;
             10) [[ -z $list && -n $v ]] || return 1; list=$v ;;
+            15) [[ -z $mask && -n $v ]] || return 1; mask=$v ;;
         esac
     done
     [[ -n $result ]] || return 1
     if [[ $msg == d700 ]]; then
         valid_list "$list" || return 1
         printf '%s\n' "$list"
+    elif [[ $msg == 3400 ]]; then
+        [[ $mask =~ ^[0-9a-f]{16}$ ]] || return 1
+        printf '%s\n' "$mask"
     fi
 }
 
 nas() (
     local msg=$1 value='' cid id h frame='' i reply
     case "$msg" in
-        d700) ;;
+        d700|3400) ;;
+        3300)
+            [[ $2 =~ ^[0-9a-f]{16}$ ]] || return 1
+            # 0x15 is the LTE mask, 0x17=0 limits it to this power cycle.
+            value="150800${2}17010000" ;;
         af00)
             valid_list "$2" || return 1
             printf -v value '01%02x00%s' "$((${#2} / 2))" "$2" ;;
@@ -155,19 +163,31 @@ radio() {
     return 1
 }
 
-# No other QMI clients are stopped. Never change a band mask. Always attempt
-# radio and interface recovery, including after a timeout or rejected request.
-change_cell() (
-    local before=$1 after=$2 seen result=1
-    valid_list "$before" && valid_list "$after" || return 1
+reachable() {
+    ping -I wwan0 -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 ||
+        ping -I wwan0 -c 1 -W 2 9.9.9.9 >/dev/null 2>&1
+}
+
+# One lock order for cell changes, reconnects and non-disruptive band updates.
+# Called in a subshell so descriptors close even on an early return.
+lock_modem() {
     exec 7>/var/lock/mf289f-celllock-op.lock || return 1
     flock -w 3 7 || return 1
     exec 8>/var/lock/lte-reconnect.lock || return 1
     flock -w 5 8 || return 1
     exec 9>/var/lock/qmi.lock || return 1
     flock -w 5 9 || return 1
-    compatible && ! legacy_active || return 1
+    compatible && ! legacy_active
+}
+
+# Only release our own NAS client. Always attempt radio and interface recovery.
+change_cell() (
+    local before=$1 after=$2 seen result=1
+    valid_list "$before" && valid_list "$after" || return 1
+    lock_modem || return 1
     seen=$(nas d700) && [[ $seen == "$before" ]] || return 1
+    # The connection may have healed while waiting for an external reconnect.
+    if [[ ${3:-} == emergency ]] && link_up && reachable; then return 2; fi
     trap 'radio 1; timeout -k 1 10 ifup lte >/dev/null 2>&1' EXIT
     timeout -k 1 10 ifdown lte >/dev/null 2>&1 || return 1
     sleep 2

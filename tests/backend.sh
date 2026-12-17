@@ -39,6 +39,41 @@ eq "$(carriers "$raw" "$pcell")" '{"earfcn":9460,"pci":210,"band":28,"mhz":10.0}
 eq "$(carriers "$raw" 01c900220b)" ''
 echo "PASS  NAS frames, cell ranges, unknown band, CA states"
 
+frame=011e008003070201003400120002040000000000150800c100088820000000
+eq "$(parse_reply "$frame" 07 3400)" c100088820000000
+reject parse_reply "${frame/150800/150700}" 07 3400
+at() { echo '+ZNLOCKBAND: 20880800c1,2000000400380'; }
+eq "$(saved_mask)" c100088820000000
+eq "$(with_b3 c100088820000000)" c500088820000000
+eq "$(with_b3 0100000000000000)" 0500000000000000
+reject with_b3 ffffffffffffffff
+reject with_b3 0000000000000000
+reject non_b3 "$(encode 1200 201)"
+reject non_b3 "$(encode 1949 201)"
+non_b3 "$(encode 1950 201)"
+# Exercise the real read-before-write guard with a simulated modem.
+(
+    base=c100088820000000 target=01c900220b
+    lock_modem() { :; }
+    serving_cell() { echo "$target"; }
+    link_up() { :; }
+    reachable() { :; }
+    tmp=$base
+    nas() {
+        case $1 in
+            d700) echo "$target" ;;
+            3400) echo "$tmp" ;;
+            3300) tmp=$2; echo set >> "$run/written" ;;
+        esac
+    }
+    write_mask "$base" c500088820000000
+    reject write_mask "$base" ffffffffffffffff
+    reachable() { return 1; }
+    reject write_mask "$base" c500088820000000
+    eq "$(wc -l < "$run/written")" 1
+)
+echo "PASS  saved and active band masks, B3 guard and readback"
+
 # Simulated hardware. Keep the actual journal and decision logic.
 now=1000 modem=00 linked=true fail=0 writes=0 valid=1 legacy=1
 clock() { :; }
@@ -46,19 +81,30 @@ sync() { :; }
 compatible() { (( valid )); }
 legacy_active() { (( legacy )); }
 link_up() { [[ $linked == true ]]; }
-at() { :; }
-serving_cell() { echo "$modem"; }
-read_list() { echo "$modem"; }
-resume_lte() { :; }
+default=c100088820000000 plus=c500088820000000
+nv=$default modem_mask=$default net=true awake=true allow_band=true mwrite=0 switches=0
+reachable() { [[ $net == true ]]; }
+at() { if [[ $awake == true ]]; then echo OK; fi; }
+serving_cell() { [[ $awake == true ]] && echo "${camp-$modem}"; }
+saved_mask() { echo "$nv"; }
+read_nas() { if [[ $1 == d700 ]]; then echo "$modem"; else echo "$modem_mask"; fi; }
+resume_lte() { switches=$((switches+1)); }
+write_mask() {
+    eq "$modem_mask" "$1"
+    [[ $allow_band == true ]] || return 1
+    modem_mask=$2
+    mwrite=$((mwrite+1))
+}
 change_cell() {
     eq "$modem" "$1"
+    if [[ ${3:-} == emergency && ${healed:-0} == 1 ]]; then return 2; fi
     modem=$2
     writes=$((writes+1))
     (( fail == 0 ))
 }
 tick() { snapshot || :; evaluate; publish; }
 act() {
-    printf '%s %s %s %s\n' "$1" "$generation" "${2:-0}" "${3:-0}" > "$run/request"
+    printf '%s %s %s %s %s\n' "$1" "$generation" "${2:-0}" "${3:-0}" "${4:-0}" > "$run/request"
     process_request
     publish
 }
@@ -74,8 +120,8 @@ tick
 act test 2850 201
 eq "$phase/$kind/$modem" connecting/trial/01c900220b
 tick
-eq "$phase/$deadline" trial/1120
-now=1120
+eq "$phase/$deadline" trial/1030
+now=1030
 tick
 eq "$phase/$kind/$modem/$notice" ready/idle/00/expired
 [[ ! -e $journal ]]
@@ -128,6 +174,153 @@ act confirm
 act unlock
 eq "$kind/$modem/$notice" idle/00/cleared
 echo "PASS  managed link loss, failed reconnect, explicit unlock"
+
+# The old four-field journal still works, including an already locked cell.
+tick
+modem=$(encode 100 290)
+echo "managed 00 $modem 0" > "$journal"
+load_record
+tick
+eq "$base/$kind" -/managed
+old_writes=$writes
+act test 100 290 1
+tick
+eq "$phase/$modem_mask/$nv" trial/$plus/$default
+act confirm
+eq "$kind/$base/$writes" managed/$default/$old_writes
+kind=idle base=- phase=starting
+load_record
+modem_mask=$default
+tick
+eq "$kind/$modem_mask" managed/$plus
+act test 2850 201 1
+eq "$modem_mask" "$default"
+tick
+eq "$modem_mask" "$plus"
+act restore
+tick
+eq "$kind/$target/$modem_mask" managed/0122016400/$plus
+camp=$(encode 1650 123)
+tick
+eq "$modem_mask" "$default"
+unset camp
+tick
+eq "$modem_mask" "$plus"
+act test 100 290 0
+tick
+eq "$modem_mask" "$default"
+act restore
+tick
+eq "$modem_mask" "$plus"
+# A different modem_mask belongs to the other user/tool.
+modem_mask=8100088820000000
+tick
+eq "$modem_mask/$band_error" 8100088820000000/true
+modem_mask=$plus
+modem=00
+tick
+eq "$kind/$modem_mask/$notice" idle/$default/changed
+echo "PASS  migration, no-reconnect B3, reboot, rollback, unsafe primary, external masks and unlock"
+
+# Test connection loss, including a working interface without a data path.
+tick
+act test 1200 201 1
+eq "$notice/$kind" band_failed/idle
+net=false
+act test 100 290 1
+eq "$notice/$kind" no_internet/idle
+net=true
+allow_band=false
+act test 100 290 1
+tick
+eq "$kind/$modem_mask" idle/$default
+allow_band=true
+tick
+act test 100 290 1
+net=false
+now=$((now+59))
+tick
+eq "$phase" connecting
+now=$((now+1))
+tick
+eq "$kind/$modem" idle/00
+net=true
+tick
+act test 100 290
+camp=''
+now=$((now+20))
+tick
+eq "$kind/$modem" idle/00
+unset camp
+tick
+act test 100 290 1
+tick
+net=false
+tick
+tick
+eq "$kind/$modem/$modem_mask" idle/00/$default
+net=true
+tick
+modem=$(encode 100 290)
+tick
+old_writes=$writes
+act test 100 290 1
+tick
+eq "$phase/$modem_mask" trial/$plus
+now=$((now+30))
+tick
+eq "$kind/$modem_mask/$modem/$writes" idle/$default/0122016400/$old_writes
+echo "PASS  blocked B3, 60s no internet, 20s no cell, dropped connection, 30s takeover timeout"
+
+tick
+act test 100 290 1
+tick
+act confirm
+net=false
+tick
+now=$((now+179))
+tick
+eq "$kind" managed
+now=$((now+1))
+healed=1
+tick
+eq "$kind" managed
+healed=0
+net=true
+tick
+net=false
+tick
+now=$((now+180))
+tick
+eq "$kind/$modem_mask/$modem/$notice" idle/$default/00/fallback
+net=true
+tick
+act test 100 290 1
+tick
+act confirm
+net=false awake=false
+tick
+now=$((now+200))
+tick
+eq "$kind/$modem" managed/0122016400
+awake=true camp=''
+tick
+now=$((now+89))
+tick
+eq "$kind" managed
+now=$((now+1))
+tick
+eq "$kind/$modem" idle/00
+unset camp
+net=true
+echo "PASS  emergency release after 90s/180s, revived connection and silent modem"
+
+for ((i=0;i<101;i++)); do event testing; done
+eq "$(wc -l < "$run/events")" 100
+now=$((now+86400))
+event online
+eq "$(wc -l < "$run/events")" 1
+echo "PASS  bounded RAM history and expiry"
 
 tick
 fail=1
