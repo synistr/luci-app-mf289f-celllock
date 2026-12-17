@@ -6,6 +6,18 @@ msgstr ""
 msgid "Active carriers"
 msgstr "Aktive Träger"
 
+msgid "Active mask"
+msgstr "Aktive Maske"
+
+msgid "After the internet check passes, you have 30 seconds to keep the cell. Otherwise the router restores the previous selection automatically."
+msgstr "Sobald der Internettest gelingt, hast du 30 Sekunden zum Bestätigen. Sonst stellt der Router automatisch die vorherige Auswahl wieder her."
+
+msgid "Allow temporary B3"
+msgstr "B3 vorübergehend freigeben"
+
+msgid "Allows a secondary carrier while this cell is locked. Saved bands stay unchanged."
+msgstr "Erlaubt B3 als Zusatzträger bei aktiver Zellsperre. Die gespeicherten Bänder bleiben erhalten."
+
 msgid "Another request is in progress."
 msgstr "Eine andere Anfrage läuft bereits."
 
@@ -21,6 +33,15 @@ msgstr "Zellsperre wird gesetzt…"
 msgid "Automatic"
 msgstr "Automatisch"
 
+msgid "Automatic release during an outage · 90 s without the selected cell or 180 s without internet."
+msgstr "Automatische Freigabe bei Verbindungsverlust nach 90 s ohne Zielzelle oder 180 s ohne Internet."
+
+msgid "B3 is already in your saved bands."
+msgstr "B3 ist bereits in deiner Bandauswahl aktiv."
+
+msgid "B3 is the selected primary band."
+msgstr "B3 ist als Hauptband ausgewählt."
+
 msgid "Cancel"
 msgstr "Abbrechen"
 
@@ -33,6 +54,9 @@ msgstr "Die Daten zur Wiederherstellung sind nicht lesbar oder lassen sich nicht
 msgid "Cell lock saved. Automatic release is active."
 msgstr "Zellsperre gespeichert. Die automatische Freigabe ist aktiv."
 
+msgid "Cell test started"
+msgstr "Zelltest gestartet"
+
 msgid "Check both numbers."
 msgstr "Prüfe beide Zahlen."
 
@@ -42,32 +66,71 @@ msgstr "Prüfe das MF289F, die Modemversion Vodafone DE B05 und die QMI-Schnitts
 msgid "Check your connection now. Without confirmation the router returns to %s."
 msgstr "Prüfe jetzt die Verbindung. Ohne Bestätigung kehrt der Router zur vorherigen Auswahl zurück (%s)."
 
+msgid "Checking the cell and internet access · %d s"
+msgstr "Prüfe Zelle und Internetzugang · %d s"
+
 msgid "Confirm within %d seconds"
 msgstr "Innerhalb von %d Sekunden bestätigen"
 
 msgid "Confirmation timed out. The previous selection was restored."
 msgstr "Die Bestätigungsfrist ist abgelaufen. Die vorherige Auswahl wurde wiederhergestellt."
 
-msgid "Connect LTE before starting a test."
-msgstr "Stelle vor dem Test eine LTE-Verbindung her."
+msgid "Could not verify temporary B3. Check both band masks."
+msgstr "Die vorübergehende B3-Freigabe ließ sich nicht bestätigen. Prüfe beide Bandmasken."
+
+msgid "Event log"
+msgstr "Ereignisprotokoll"
+
+msgid "Internet access restored"
+msgstr "Internetzugang wiederhergestellt"
+
+msgid "Internet check failed on LTE."
+msgstr "Internettest über LTE fehlgeschlagen."
+
+msgid "Internet check failed. The service is monitoring the connection."
+msgstr "Internettest fehlgeschlagen. Der Dienst überwacht die Verbindung."
+
+msgid "Internet check passed · waiting for confirmation"
+msgstr "Internettest erfolgreich · Warte auf Bestätigung"
+
+msgid "Internet unavailable for 180 seconds"
+msgstr "Seit 180 Sekunden kein Internet"
 
 msgid "Keep this cell"
 msgstr "Zelle beibehalten"
 
+msgid "LTE band masks"
+msgstr "LTE-Bandmasken"
+
 msgid "LTE cell lock"
 msgstr "LTE-Zellsperre"
 
-msgid "LTE will disconnect briefly. Stay connected over local Wi-Fi or Ethernet."
-msgstr "Die LTE-Verbindung wird kurz getrennt. Bleibe über lokales WLAN oder LAN verbunden."
+msgid "LTE must pass the internet check before a test."
+msgstr "Vor dem Test muss der Internetzugang über LTE funktionieren."
+
+msgid "LTE will disconnect. Stay on local Wi-Fi or Ethernet. Reconnecting can take about a minute."
+msgstr "LTE wird getrennt. Bleibe im lokalen WLAN oder LAN. Der Verbindungsaufbau kann etwa eine Minute dauern."
+
+msgid "Last 24 hours · up to 100 events · cleared on reboot"
+msgstr "Letzte 24 Stunden · bis zu 100 Einträge · beim Neustart gelöscht"
 
 msgid "Lock removed. The network can select the primary cell."
 msgstr "Sperre aufgehoben. Das Netz kann die Hauptzelle wieder wählen."
 
+msgid "Modem checks resumed"
+msgstr "Modemprüfung fortgesetzt"
+
 msgid "Modem lock"
 msgstr "Zellsperre"
 
+msgid "No events yet."
+msgstr "Noch keine Ereignisse."
+
 msgid "No reply from the service. Check the connection and LuCI permissions."
 msgstr "Der Dienst antwortet nicht. Prüfe die Verbindung und die LuCI-Berechtigungen."
+
+msgid "Previous band mask restored"
+msgstr "Vorherige Bandmaske wiederhergestellt"
 
 msgid "Previous selection restored."
 msgstr "Vorherige Auswahl wiederhergestellt."
@@ -94,15 +157,27 @@ msgstr "Vorherige Auswahl wiederherstellen"
 msgid "Restoring cell selection…"
 msgstr "Zellauswahl wird wiederhergestellt…"
 
+msgid "Retrying LTE connection"
+msgstr "Erneuter LTE-Verbindungsversuch"
+
+msgid "Saved mask"
+msgstr "Gespeicherte Maske"
+
 msgctxt "mf289f-celllock"
 msgid "Secondary"
 msgstr "Zusatzträger"
 
-msgid "Select a carrier above or enter a local cell. Band settings stay unchanged."
-msgstr "Wähle oben einen Träger oder gib die Werte einer lokalen Zelle ein. Die Bandauswahl bleibt erhalten."
+msgid "Select a carrier above or enter a local cell."
+msgstr "Wähle oben einen Träger oder gib die Daten einer lokalen Zelle ein."
 
 msgid "Select the primary cell"
 msgstr "Hauptzelle auswählen"
+
+msgid "Service started"
+msgstr "Dienst gestartet"
+
+msgid "Service stopped"
+msgstr "Dienst gestoppt"
 
 msgid "Serving cell"
 msgstr "Aktuelle Hauptzelle"
@@ -110,11 +185,26 @@ msgstr "Aktuelle Hauptzelle"
 msgid "Start test"
 msgstr "Test starten"
 
+msgid "Status changed"
+msgstr "Status geändert"
+
+msgid "Target cell unavailable for 90 seconds"
+msgstr "Zielzelle seit 90 Sekunden nicht erreichbar"
+
+msgid "Temporary B3 enabled"
+msgstr "B3 vorübergehend freigegeben"
+
+msgid "Temporary B3 will be tested with this cell."
+msgstr "Der Test gibt B3 für diese Zelle vorübergehend frei."
+
 msgid "Test lock"
 msgstr "Sperre testen"
 
 msgid "Test this cell?"
 msgstr "Diese Zelle testen?"
+
+msgid "The active and saved masks must match first."
+msgstr "Aktive und gespeicherte Maske müssen zunächst übereinstimmen."
 
 msgid "The cell lock service is stopped. Start it under System → Startup."
 msgstr "Der Dienst für die Zellsperre ist gestoppt. Starte ihn unter System → Systemstart."
@@ -122,17 +212,14 @@ msgstr "Der Dienst für die Zellsperre ist gestoppt. Starte ihn unter System →
 msgid "The existing mf289f-celllock service controls this modem. This page is read-only while that service is running or enabled."
 msgstr "Der bestehende Dienst mf289f-celllock steuert das Modem. Solange er läuft oder für den Systemstart aktiviert ist, kannst du hier nur den Status ansehen."
 
-msgid "The modem can retain a lock after reboot. If you do not confirm within 120 seconds of reconnecting, the service restores the previous selection."
-msgstr "Das Modem kann die Sperre über einen Neustart hinweg speichern. Ohne Bestätigung innerhalb von 120 Sekunden nach dem Verbindungsaufbau stellt der Dienst die vorherige Auswahl wieder her."
-
 msgid "The modem state changed. Check the current values before trying again."
 msgstr "Der Modemstatus hat sich geändert. Prüfe vor dem nächsten Versuch die aktuellen Werte."
 
 msgid "The modem will return to automatic cell selection."
 msgstr "Das Modem wechselt zur automatischen Zellwahl."
 
-msgid "The service released the lock after losing the LTE link or the selected cell."
-msgstr "Der Dienst hat die Sperre nach Verlust der LTE-Verbindung oder der gewählten Zelle aufgehoben."
+msgid "The service released the lock to restore internet access."
+msgstr "Der Dienst hat die Sperre aufgehoben, um den Internetzugang wiederherzustellen."
 
 msgid "The test failed. The previous selection was restored."
 msgstr "Test fehlgeschlagen. Die vorherige Auswahl wurde wiederhergestellt."
@@ -146,17 +233,14 @@ msgstr "Die Sperre für diese Zelle ist bereits aktiv."
 msgid "Unlock"
 msgstr "Sperre aufheben"
 
+msgid "Use the existing lock without reconnecting LTE."
+msgstr "Vorhandene Sperre ohne LTE-Neuverbindung übernehmen."
+
 msgid "Use whole numbers. EARFCN is 0–65535 and PCI is 0–503."
 msgstr "Verwende ganze Zahlen. Für EARFCN gilt 0–65535 und für PCI 0–503."
-
-msgid "Waiting for LTE · %d s"
-msgstr "Warte auf LTE · %d s"
 
 msgid "You have read-only access."
 msgstr "Du hast nur Leserechte."
 
 msgid "ZTE MF289F · Vodafone DE B05 · The network decides which secondary carriers to activate."
 msgstr "ZTE MF289F · Vodafone DE B05 · Das Netz entscheidet, welche Zusatzträger aktiv sind."
-
-msgid "Automatic release is active. The service clears this lock if the LTE link or the selected cell is lost for 180 seconds."
-msgstr "Automatische Freigabe aktiv. Fehlt die LTE-Verbindung oder die gewählte Zelle 180 Sekunden lang, hebt der Dienst die Sperre auf."
