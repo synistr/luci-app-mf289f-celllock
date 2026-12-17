@@ -1,0 +1,36 @@
+#!/bin/bash
+# Same worker, validation and confirmation deadline as LuCI.
+set -eu
+call() { ubus call mf289f.celllock "$@"; }
+usage() {
+    echo 'Usage: mf289f-cell-ui {status|events|test EARFCN PCI [--b3]|confirm|restore|unlock}' >&2
+    exit 2
+}
+action=${1:-status}
+extra=''
+case "$action" in
+    status|events) call "$action"; exit ;;
+    test)
+        . /usr/libexec/mf289f-celllock/modem.sh
+        (( $# == 3 || $# == 4 )) && valid_cell "$2" "$3" || usage
+        b3=0
+        if (( $# == 4 )); then [[ $4 == --b3 ]] || usage; b3=1; fi
+        printf -v extra ',"earfcn":%d,"pci":%d,"b3":%d' "$2" "$3" "$b3" ;;
+    confirm|restore|unlock) (( $# == 1 )) || usage ;;
+    *) usage ;;
+esac
+# An idle reader sleeps until status requests a fresh snapshot.
+for attempt in {1..15}; do
+    data=$(call status)
+    age=$(jsonfilter -s "$data" -e '@.age') || age=''
+    [[ -n $age && $age -le 15 ]] && break
+    sleep 1
+done
+key=$(jsonfilter -s "$data" -e '@.state.generation') || { echo "$data" >&2; exit 1; }
+[[ $key =~ ^[a-f0-9-]{36}$ ]] || { echo "$data" >&2; exit 1; }
+reply=$(call "$action" "{\"generation\":\"$key\"$extra}")
+echo "$reply"
+[[ $(jsonfilter -s "$reply" -e '@.queued') == true ]] || exit 1
+if [[ $action == test ]]; then
+    echo 'Watch mf289f-cell-ui status, then run mf289f-cell-ui confirm during the 30s trial or mf289f-cell-ui restore.' >&2
+fi

@@ -2,52 +2,74 @@
 # Single procd worker. rpcd only queues validated requests and reads snapshots.
 set -u -o pipefail
 umask 077
-# shellcheck source=modem.sh
-. "$(dirname "${BASH_SOURCE[0]}")/modem.sh"
+here=$(dirname "${BASH_SOURCE[0]}")
+. "$here/modem.sh"
+. "$here/bands.sh"
 
 run=/var/run/mf289f-cell-ui
 journal=/etc/mf289f-cell-ui.state
-kind=idle before=00 target=00 prior=0
+kind=idle before=00 target=00 prior=0 base=- previous_base=-
 phase=starting notice='' reason='' current='' serving='' carriers_json='' online=false
-deadline=0 lost=0 generation='' last_key='' next=0 stop=0
-last_notice='' notice_until=0
+active='' saved='' link=false responsive=false band_error=false
+deadline=0 lost=0 nocamp=0 generation='' last_key='' next=0 stop=0
+last_notice='' notice_until=0 last_reason='' retried=false retry_at=0 failures=0
 clock() {
     local ticks
     read -r ticks _ </proc/uptime
     now=${ticks%%.*}
 }
 
-# Only two single-cell lists and an ownership flag go to flash, on transitions.
-# Never source modem data or requests. A pending trial is undone on worker startup.
+# RAM only. Store uptime rather than wall time, so NTP cannot extend retention.
+event() {
+    local cell=${2:-$target}
+    clock
+    {
+        if [[ -s $run/events ]]; then
+            awk -v t="$now" 't-$1 >= 0 && t-$1 < 86400' "$run/events" | tail -n 99
+        fi
+        printf '%d %s %s\n' "$now" "$1" "$(cell_json "$cell")"
+    } > "$run/events.new" && mv -f "$run/events.new" "$run/events"
+}
+
+# Flash writes occur only on ownership changes. The two optional masks are
+# the saved preferences of the tested and previous locks, never a modem command.
 save_record() {
-    local mode=$1 old=$2 new=$3 owner=$4
+    local mode=$1 old=$2 new=$3 owner=$4 mask=${5:--} previous=${6:--}
     if [[ $mode == idle ]]; then
         rm -f "$journal" || return 1
     else
-        printf '%s %s %s %s\n' "$mode" "$old" "$new" "$owner" > "$journal.new" &&
+        printf '%s %s %s %s %s %s\n' "$mode" "$old" "$new" "$owner" "$mask" "$previous" > "$journal.new" &&
             mv -f "$journal.new" "$journal" || return 1
     fi
     sync
-    kind=$mode before=$old target=$new prior=$owner
+    kind=$mode before=$old target=$new prior=$owner base=$mask previous_base=$previous
 }
 
 load_record() {
     [[ -e $journal ]] || return 0
-    local mode old new owner extra
-    read -r mode old new owner extra < "$journal" &&
+    local mode old new owner mask previous extra
+    read -r mode old new owner mask previous extra < "$journal" &&
         [[ $mode =~ ^(trial|managed|clear)$ && $owner =~ ^[01]$ && -z $extra ]] &&
-        valid_list "$old" && valid_list "$new" && [[ $new != 00 && $old != "$new" ]] || return 1
+        valid_list "$old" && valid_list "$new" && [[ $new != 00 ]] || return 1
+    # r1/r2 stored four fields and never owned a temporary mask.
+    if [[ -z $mask && -z $previous ]]; then mask=- previous=-; fi
+    [[ $mask == - ]] || { valid_base "$mask" && non_b3 "$new"; } || return 1
+    [[ $previous == - ]] || { [[ $owner == 1 ]] && valid_base "$previous" && non_b3 "$old"; } || return 1
     if [[ $mode != trial ]]; then
         [[ $owner == 0 && $old == 00 ]] || return 1
     elif [[ $owner == 1 && $old == 00 ]]; then
         return 1
     fi
-    kind=$mode before=$old target=$new prior=$owner
+    kind=$mode before=$old target=$new prior=$owner base=$mask previous_base=$previous
 }
 
 publish() {
-    local key="$phase/$kind/$current/$reason"
+    local key="$phase/$kind/$current/$reason/$base" managed=false enabled=false available=false
     clock
+    if [[ $last_reason != "$reason" ]]; then
+        if [[ -n $reason ]]; then event "$reason"; else event resumed; fi
+        last_reason=$reason
+    fi
     if [[ $last_notice != "$notice" ]]; then
         notice_until=$((now + 45))
         last_notice=$notice
@@ -58,130 +80,233 @@ publish() {
         read -r generation < /proc/sys/kernel/random/uuid || exit 1
         last_key=$key
     fi
-    printf '%s %s %s %s {"phase":"%s","generation":"%s","reason":"%s","notice":"%s","online":%s,"managed":%s,"lock":%s,"serving":%s,"target":%s,"previous":%s,"carriers":[%s]}\n' \
-        "$now" "$deadline" "$phase" "$generation" "$phase" "$generation" "$reason" "$notice" "$online" \
-        "$([[ $kind == managed ]] && echo true || echo false)" \
-        "$(cell_json "$current")" "$(cell_json "$serving")" "$(cell_json "$target")" \
-        "$(cell_json "$before")" "$carriers_json" > "$run/snapshot.new" &&
-        mv -f "$run/snapshot.new" "$run/snapshot"
+    [[ $kind == managed ]] && managed=true
+    [[ $base != - ]] && enabled=true
+    b3_available && available=true
+    {
+        printf '%s %s %s %s ' "$now" "$deadline" "$phase" "$generation"
+        printf '{"phase":"%s","generation":"%s","reason":"%s","notice":"%s","online":%s,"managed":%s,' \
+            "$phase" "$generation" "$reason" "$notice" "$online" "$managed"
+        printf '"lock":%s,"serving":%s,"target":%s,"previous":%s,"carriers":[%s],' \
+            "$(cell_json "$current")" "$(cell_json "$serving")" "$(cell_json "$target")" \
+            "$(cell_json "$before")" "$carriers_json"
+        printf '"activeMask":"%s","savedMask":"%s","b3":%s,"canB3":%s,"bandError":%s,"offlineSince":%d}\n' \
+            "$(mask_hex "$active")" "$(mask_hex "$saved")" "$enabled" "$available" "$band_error" "$lost"
+    } > "$run/snapshot.new" && mv -f "$run/snapshot.new" "$run/snapshot"
 }
 
-read_list() (
+read_nas() (
     exec 9>/var/lock/qmi.lock || return 1
-    flock -w 4 9 && nas d700
+    flock -w 4 9 && nas "$1"
 )
 
 snapshot() {
-    reason='' current='' serving='' carriers_json='' online=false
+    local response
+    reason='' current='' serving='' carriers_json='' online=false responsive=false link=false active='' saved=''
     compatible || { reason=unsupported; return 1; }
-    serving=$(serving_cell "$(at 'AT+ZCELLINFO?')") || serving=''
+    response=$(at 'AT+ZCELLINFO?') || response=''
+    [[ $response == *+ZCELLINFO:* || $response == *OK* || $response == *ERROR* ]] && responsive=true
+    serving=$(serving_cell "$response") || serving=''
     carriers_json=$(carriers "$(at 'AT+ZCAINFO?')" "$serving")
-    link_up && online=true
-    current=$(read_list) || { current=''; reason=unreadable; return 1; }
+    link_up && link=true
+    current=$(read_nas d700) || { current=''; reason=unreadable; return 1; }
+    active=$(read_nas 3400) || active=''
+    saved=$(saved_mask) || saved=''
     if legacy_active; then reason=legacy; return 1; fi
+    if [[ $link == true ]] && reachable; then online=true; fi
     return 0
 }
 
-# A power cut may have happened between CFUN=4 and bringing LTE back up.
+# Repair a possible interruption between CFUN=4 and ifup. Never break an
+# existing connection or stop another client's QMI transaction.
 resume_lte() (
-    exec 7>/var/lock/mf289f-celllock-op.lock || return 1
-    flock -w 3 7 || return 1
-    exec 8>/var/lock/lte-reconnect.lock || return 1
-    flock -w 5 8 && compatible && ! legacy_active || return 1
+    lock_modem || return 1
     if ! at 'AT+CFUN?' | grep -Eq '^[+]CFUN: *1[[:space:]]*$'; then
         radio 1 || return 1
     fi
     link_up || timeout -k 1 10 ifup lte >/dev/null 2>&1
 )
 
-# Resolve only our own pending write. If a third party changed the list, leave it alone.
+reset_health() {
+    lost=0 nocamp=0 retried=false failures=0 band_error=false retry_at=0
+}
+
+# A trial of the existing cell changes only supervision and possibly B3.
+# Restore its old policy without cycling the LTE interface.
 recover() {
-    local dest=$before
-    phase=restoring deadline=0 lost=0
+    local dest=$before mode=$kind rc=0 old_target=$target
+    phase=restoring deadline=0
     publish
     if ! snapshot; then phase=recovery; return; fi
-    if [[ $current == "$target" ]]; then
-        if ! change_cell "$target" "$dest"; then
+    if ! release_b3; then phase=recovery reason=restore_failed; return; fi
+    if [[ $current == "$dest" ]]; then
+        if [[ $current != "$target" ]] && ! resume_lte; then phase=recovery reason=restore_failed; return; fi
+    elif [[ $current == "$target" ]]; then
+        change_cell "$target" "$dest" "${1:-}" || rc=$?
+        if (( rc == 2 )); then
+            save_record managed 00 "$target" 0 "$base" || { phase=recovery; reason=storage; return; }
+            phase=ready notice=''
+            reset_health
+            event online
+            return
+        elif (( rc != 0 )); then
             phase=recovery reason=restore_failed
             return
         fi
-    elif [[ $current == "$dest" ]]; then
-        if ! resume_lte; then phase=recovery reason=restore_failed; return; fi
     else
         phase=recovery reason=conflict
         return
     fi
-    if [[ $(read_list) != "$dest" ]]; then phase=recovery reason=restore_failed; return; fi
+    if [[ $(read_nas d700) != "$dest" ]]; then phase=recovery reason=restore_failed; return; fi
     if [[ $prior == 1 ]]; then
-        save_record managed 00 "$dest" 0 || { phase=recovery; reason=storage; return; }
+        save_record managed 00 "$dest" 0 "$previous_base" || { phase=recovery; reason=storage; return; }
     else
         save_record idle 00 00 0 || { phase=recovery; reason=storage; return; }
     fi
+    reset_health
     phase=ready current=$dest online=false serving='' carriers_json=''
+    if [[ $mode == clear && $notice != fallback ]]; then notice=cleared; fi
     [[ -n $notice ]] || notice=restored
+    event "$notice" "$old_target"
+    # If netifd still hasn't brought the interface back up, retry once.
+    retry_at=$((now + 60))
 }
 
 clear_lock() {
-    save_record clear 00 "$current" 0 || { notice=storage; return; }
-    recover
+    save_record clear 00 "$current" 0 "$base" || { notice=storage; return; }
+    recover "${1:-}"
 }
 
 start_trial() {
-    local proposed=$1 own=0
-    [[ $online == true && $current != "$proposed" ]] || { notice=unavailable; return; }
-    [[ $kind == managed ]] && own=1
-    save_record trial "$current" "$proposed" "$own" || { notice=storage; return; }
-    phase=applying lost=0
+    local proposed=$1 b3=$2 own=0 mask=-
+    [[ $online == true ]] || { notice=no_internet; return; }
+    if [[ $b3 == 1 ]]; then
+        b3_available && non_b3 "$proposed" || { notice=band_failed; return; }
+        mask=$saved
+    fi
+    if [[ $kind == managed ]]; then
+        [[ $current == "$target" ]] || { notice=stale; return; }
+        [[ $proposed != "$current" || $base != "$mask" ]] || { notice=unavailable; return; }
+        own=1
+    fi
+    release_b3 || { notice=band_failed; return; }
+    save_record trial "$current" "$proposed" "$own" "$mask" "$base" || { notice=storage; return; }
+    phase=applying
+    reset_health
+    event testing
     publish
-    if ! change_cell "$before" "$target"; then
+    if [[ $before != "$target" ]] && ! change_cell "$before" "$target"; then
         notice=failed
         recover
         return
     fi
     clock
-    phase=connecting deadline=$((now + 90)) online=false current=$target serving='' carriers_json=''
+    phase=connecting deadline=$((now + 60)) online=false current=$target serving='' carriers_json=''
+}
+
+trial_ready() {
+    [[ -z $reason && $current == "$target" && $serving == "$target" && $online == true ]] &&
+        { [[ $base == - ]] || [[ $saved == "$base" && $active == "$(with_b3 "$base")" ]]; }
+}
+
+evaluate_trial() {
+    if [[ $phase == recovery || $phase == starting || $phase == restoring ]]; then
+        recover
+    elif (( now >= deadline )); then
+        if [[ $phase == connecting ]]; then notice=failed; else notice=expired; fi
+        recover
+    elif [[ -z $reason && $current != "$target" ]]; then
+        notice=failed
+        recover
+    elif [[ $phase == connecting ]]; then
+        if [[ -z $reason && $online == true && $serving == "$target" ]]; then
+            if ! reconcile_b3; then notice=band_failed; recover; return; fi
+            # Verify reachability after a mask change too.
+            if [[ $base != - ]]; then snapshot || :; fi
+            clock
+            if trial_ready && (( now < deadline )); then
+                phase=trial deadline=$((now + 30))
+                event connected
+            fi
+        elif [[ -z $reason && $responsive == true && $serving != "$target" ]] &&
+            (( now >= deadline - 40 )); then
+            notice=failed
+            recover
+        fi
+    elif trial_ready; then
+        failures=0
+    else
+        # A dropped trial must not wait for the full confirmation period.
+        failures=$((failures + 1))
+        if (( failures >= 2 )); then notice=failed; recover; fi
+    fi
+}
+
+monitor_lock() {
+    if [[ $current != "$target" ]]; then
+        # Never reassert the lock after a manual or third-party change.
+        release_b3 || { reason=restore_failed; phase=blocked; return; }
+        event changed
+        save_record idle 00 00 0 || { reason=storage; phase=blocked; return; }
+        reset_health
+        notice=changed
+        return
+    fi
+    if reconcile_b3; then
+        band_error=false
+    else
+        [[ $band_error == true ]] || event band_failed
+        band_error=true
+    fi
+    if [[ $online == true ]]; then
+        (( lost == 0 )) || event online
+        lost=0 nocamp=0 retried=false
+        return
+    fi
+    # Cold boot and a silent modem are not evidence of an unusable cell.
+    if (( now < 90 )) || [[ $responsive != true ]]; then lost=0 nocamp=0; return; fi
+    if (( lost == 0 )); then lost=$now; event offline; fi
+    if [[ $serving == "$target" ]]; then
+        nocamp=0
+    elif (( nocamp == 0 )); then
+        nocamp=$now
+    fi
+    if (( nocamp > 0 && now - nocamp >= 90 )); then
+        event no_cell
+    elif (( now - lost >= 180 )); then
+        event no_internet
+    else
+        if (( now - lost >= 45 )) && [[ $link == false && $retried == false ]]; then
+            if resume_lte; then retried=true; event retry; fi
+        fi
+        return
+    fi
+    notice=fallback
+    clear_lock emergency
 }
 
 evaluate() {
     clock
-    if [[ $kind == trial ]]; then
-        if [[ $phase == recovery || $phase == starting || $phase == restoring ]]; then
-            recover
-        elif (( now >= deadline )); then
-            if [[ $phase == connecting ]]; then notice=failed; else notice=expired; fi
-            recover
-        elif [[ -z $reason && $current != "$target" ]]; then
-            notice=failed
-            recover
-        elif [[ $phase == connecting && -z $reason && $online == true && $serving == "$target" ]]; then
-            phase=trial deadline=$((now + 120))
-        fi
-        return
-    fi
+    if [[ $kind == trial ]]; then evaluate_trial; return; fi
     if [[ $kind == clear ]]; then recover; return; fi
-    if [[ -n $reason ]]; then phase=blocked; lost=0; return; fi
+    if [[ -n $reason ]]; then phase=blocked; lost=0 nocamp=0; return; fi
     phase=ready
-    [[ $kind == managed ]] || return 0
-    if [[ $current != "$target" ]]; then
-        # A manual/external unlock revokes ownership. Never reassert a saved lock.
-        save_record idle 00 00 0 || { reason=storage; phase=blocked; }
-        lost=0 notice=changed
-    elif [[ $online == true && ( -z $serving || $serving == "$target" ) ]]; then
-        # A missing AT reading alone is not evidence that the cell changed.
-        lost=0
-    elif (( lost == 0 )); then
-        lost=$now
-    elif (( now - lost >= 180 )); then
-        notice=fallback
-        clear_lock
+    if (( retry_at > 0 )); then
+        if [[ $online == true ]]; then
+            retry_at=0
+            event online
+        elif (( now >= retry_at )); then
+            retry_at=0
+            if [[ $link == false ]] && resume_lte; then event retry; fi
+        fi
     fi
+    if [[ $kind == managed ]]; then monitor_lock; fi
 }
 
-# Check again after taking a fresh snapshot. A stale browser cannot confirm a later trial.
 process_request() {
-    local op key freq pci extra previous=$current proposed
-    read -r op key freq pci extra < "$run/request" || return
-    [[ $key == "$generation" && -z $extra ]] || { notice=stale; return; }
+    local op key freq pci b3 extra previous=$current proposed
+    read -r op key freq pci b3 extra < "$run/request" || return
+    [[ $key == "$generation" && ${b3:-0} =~ ^[01]$ && -z $extra ]] || { notice=stale; return; }
     snapshot || :
     clock
     if [[ $op == restore && $kind == trial ]]; then notice=restored; recover; return; fi
@@ -190,16 +315,17 @@ process_request() {
     case "$phase/$op" in
         ready/test)
             proposed=$(encode "$freq" "$pci") || { notice=unavailable; return; }
-            start_trial "$proposed" ;;
+            start_trial "$proposed" "${b3:-0}" ;;
         ready/unlock)
             [[ $current != 00 ]] || { notice=unavailable; return; }
             notice=cleared
             clear_lock ;;
         trial/confirm)
-            if (( now < deadline )) && [[ $kind == trial && $current == "$target" &&
-                $serving == "$target" && $online == true ]]; then
-                if save_record managed 00 "$target" 0; then
-                    phase=ready deadline=0 lost=0 notice=confirmed
+            if (( now < deadline )) && [[ $kind == trial ]] && trial_ready; then
+                if save_record managed 00 "$target" 0 "$base"; then
+                    phase=ready deadline=0 notice=confirmed
+                    reset_health
+                    event confirmed
                 else
                     notice=storage
                     recover
@@ -218,7 +344,7 @@ main() {
     exec 5>"$run/worker.lock" || exit 1
     flock -n 5 || exit 1
     rm -f "$run/request" "$run/snapshot"
-    trap 'stop=1' TERM INT
+    trap 'stop=1' TERM INT HUP
     if ! load_record; then
         logger -t mf289f-cell-ui 'Invalid recovery record. Modem changes disabled.'
         phase=blocked reason=storage
@@ -227,6 +353,7 @@ main() {
         return
     fi
     local demand=0 interval
+    event started
     while (( !stop )); do
         clock
         if [[ -e $run/request ]]; then
@@ -237,7 +364,7 @@ main() {
             next=0
         fi
         [[ ! -s $run/demand ]] || read -r demand < "$run/demand" || demand=0
-        if (( now >= next )) && [[ $kind != idle || $phase == starting || $now -le $demand ]]; then
+        if (( now >= next )) && [[ $kind != idle || $phase == starting || $now -le $demand || $retry_at -gt 0 ]]; then
             snapshot || :
             evaluate
             publish
@@ -249,8 +376,11 @@ main() {
         fi
         sleep 1
     done
-    # SIGKILL or a power loss leaves the same recovery record for the next start.
     if [[ $kind == trial || $kind == clear ]]; then recover; fi
+    if [[ $kind == managed && $base != - ]] && snapshot; then
+        release_b3 || event band_failed
+    fi
+    event stopped
     rm -f "$run/snapshot"
 }
 
