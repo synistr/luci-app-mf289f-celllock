@@ -1,0 +1,109 @@
+"""Render the actual view with a simulated LuCI RPC transport in Chromium."""
+from pathlib import Path
+import re
+import sys
+
+from playwright.sync_api import sync_playwright
+
+root = Path(__file__).resolve().parents[1]
+js = next((root / "htdocs").rglob("*.js")).read_text()
+css = next((root / "htdocs").rglob("*.css")).read_text()
+po = next((root / "po/de").glob("*.po")).read_text()
+translations = dict(re.findall(r'msgid "(.+)"\nmsgstr "(.+)"', po))
+assert set(re.findall(r"_\('([^']+)'", js)) == translations.keys()
+
+# Only the LuCI APIs consumed by this view are mocked. All button handlers,
+# RPC parameters, status changes, translations and responsive rules are real.
+setup = """
+window.L = {hasViewPermission: () => true, resource: () => 'data:text/css,'};
+window._ = key => lang[key] || key;
+String.prototype.format = function(...args) {
+    return this.replace(/%[ds]/g, () => args.shift());
+};
+window.E = (tag, attrs, children) => {
+    const node = document.createElement(tag);
+    for (const [k,v] of Object.entries(attrs || {}))
+        if (typeof v === 'function') node.addEventListener(k,v);
+        else node.setAttribute(k,v);
+    if (children !== undefined) node.append(...[children].flat());
+    return node;
+};
+window.state = {
+    online:true, phase:'ready', generation:'initial', serving:{earfcn:100, pci:110},
+    savedMask:'00000020880800c1', activeMask:'00000020880800c1', canB3:true,
+    carriers:[
+        {earfcn:100, pci:110, band:1, mhz:20},
+        {earfcn:2850, pci:201, band:7, mhz:20},
+        {earfcn:9460, pci:210, band:28, mhz:10}
+    ]
+};
+window.events = [
+    {age:130, code:'started'}, {age:75, code:'testing', cell:state.serving},
+    {age:32, code:'b3_on', cell:state.serving}, {age:30, code:'connected', cell:state.serving},
+    {age:4, code:'confirmed', cell:state.serving}
+];
+window.rpc = {declare: spec => async (...args) => {
+    if (spec.method === 'status') return {state, remaining:29};
+    if (spec.method === 'events') return {events};
+    window.sent=[spec.method, ...args]; return {queued:true};
+}};
+window.view = {extend: v => v};
+window.poll = {add: (f, n) => window.refresh = f};
+window.ui = {
+    showModal: (t, children) => document.body.append(E('section', {id:'modal'}, children)),
+    hideModal: () => document.querySelector('#modal').remove()
+};
+"""
+style = """
+body { color:#40454e; font:14px/1.5 Arial,sans-serif; margin:0; }
+* { box-sizing:border-box; }
+h2 { font-size:24px; }
+.btn,input[type=text] { padding:.35rem .7rem; border:1px solid #c5c8cb; border-radius:.3rem; }
+.btn { min-height:2.55rem; }
+.important { background:#1262b5; border-color:#1262b5; color:white; }
+.btn:disabled { opacity:.5; }
+"""
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch()
+    for locale in ("en", "de"):
+        page = browser.new_page(viewport={"width": 1120, "height": 900}, locale=locale)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.add_style_tag(content=style + css)
+        page.evaluate("dictionary => window.lang=dictionary", translations if locale == "de" else {})
+        page.evaluate(setup)
+        page.evaluate("source => document.body.append(new Function(source)().render())", js)
+        page.evaluate("refresh()")
+        page.locator(".cl-band").nth(1).click()
+        page.locator("#cell-b3").check()
+        page.locator(".cl-log summary").click()
+        page.locator(".cl-events li").first.wait_for()
+        assert page.locator(".cl-events li").count() == 5
+        if "--screenshots" in sys.argv:
+            page.locator(".mf-cell").screenshot(path=root / "assets" / f"panel-{locale}.png")
+        page.set_viewport_size({"width": 345, "height": 780})
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.locator(".cl-fields .important").click()
+        assert '30' in page.locator("#modal").inner_text()
+        page.locator("#modal .important").click()
+        assert page.evaluate("sent") == ["test", "initial", 2850, 201, 1]
+        page.evaluate("""() => {
+            state.phase='trial'; state.generation='pending';
+            state.target=state.serving=state.lock=state.carriers[1]; return refresh();
+        }""")
+        page.locator(".cl-trial .important").click()
+        assert page.evaluate("sent") == ["confirm", "pending"]
+        page.evaluate("""() => {
+            state.phase='ready'; state.generation='done'; state.managed=true;
+            state.carriers.push({earfcn:1801,pci:127,band:3,mhz:20}); return refresh();
+        }""")
+        page.locator(".cl-band").nth(3).click()
+        assert page.locator("#cell-b3").is_disabled()
+        page.evaluate("() => { state.reason='legacy'; state.phase='blocked'; return refresh(); }")
+        assert not page.locator(".cl-fields").is_visible()
+        assert page.locator(".cl-band").first.is_disabled()
+        assert not errors, errors
+        print("PASS", locale, "view, mobile width, B3, log, confirmation and read-only mode")
+        page.close()
+    browser.close()
