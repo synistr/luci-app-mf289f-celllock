@@ -11,7 +11,7 @@ function method(name, params) {
 const status = method('status', []);
 const getEvents = method('events', []);
 const commands = {
-	test: method('test', [ 'generation', 'earfcn', 'pci', 'b3' ]),
+	test: method('test', [ 'generation', 'earfcn', 'pci', 'extraBand' ]),
 	confirm: method('confirm', [ 'generation' ]),
 	restore: method('restore', [ 'generation' ]),
 	unlock: method('unlock', [ 'generation' ])
@@ -37,7 +37,9 @@ const messages = {
 	failed: _('The test failed. The previous selection was restored.'),
 	fallback: _('The service released the lock to restore internet access.'),
 	no_internet: _('Internet check failed on LTE.'),
-	band_failed: _('Could not verify temporary B3. Check both band masks.'),
+	band_blocked: _('The saved band mask excludes this primary cell.'),
+	unsupported_band: _('This EARFCN is outside the supported primary bands.'),
+	band_failed: _('Could not verify the temporary band. Check both band masks.'),
 	changed: _('Another tool changed the selection. Automatic release is off.'),
 	rpc: _('No reply from the service. Check the connection and LuCI permissions.')
 };
@@ -53,8 +55,8 @@ const eventLabels = {
 	online: _('Internet access restored'),
 	no_cell: _('Target cell unavailable for 90 seconds'),
 	no_internet: _('Internet unavailable for 180 seconds'),
-	b3_on: _('Temporary B3 enabled'),
-	b3_off: _('Previous band mask restored'),
+	band_on: _('B%d enabled temporarily'),
+	band_off: _('Previous band mask restored'),
 	retry: _('Retrying LTE connection')
 };
 
@@ -90,8 +92,9 @@ return view.extend({
 		const message = E('div', { 'class': 'cl-note', 'role': 'status' });
 		const hint = E('p', { 'class': 'cl-hint' });
 		const progress = E('strong'), details = E('p');
-		const b3 = E('input', { 'type': 'checkbox', 'id': 'cell-b3' });
-		const b3Note = E('span', { 'class': 'cl-b3-note' });
+		const extra = E('select', { 'class': 'cbi-input-select', 'id': 'cell-extra' });
+		const optionalBand = E('label', { 'for': 'cell-extra' }, [ _('Temporary band'), extra ]);
+		let choicesKey = '';
 		const active = E('code'), saved = E('code');
 		const history = E('ol', { 'class': 'cl-events' });
 		const log = E('details', { 'class': 'cl-card cl-log' }, [
@@ -114,7 +117,8 @@ return view.extend({
 				const when = new Date(Date.now() - item.age * 1000);
 				return E('li', {}, [
 					E('time', { 'datetime': when.toISOString(), 'title': when.toLocaleString() }, when.toLocaleTimeString()),
-					E('span', {}, eventLabels[item.code] || _('Status changed')),
+					E('span', {}, item.code === 'band_on' ? eventLabels.band_on.format(item.band) :
+						eventLabels[item.code] || _('Status changed')),
 					E('span', { 'class': 'cl-pair' }, item.cell ? pair(item.cell) : '')
 				]);
 			}));
@@ -131,16 +135,13 @@ return view.extend({
 			const same = state.lock && state.lock.earfcn === +freq.value && state.lock.pci === +pci.value;
 			const invalid = !valid(freq, 65535) || !valid(pci, 503);
 			freq.disabled = pci.disabled = locked;
-			const primaryB3 = +freq.value >= 1200 && +freq.value <= 1949;
-			const alreadyB3 = !!(parseInt((state.savedMask || '').slice(-2), 16) & 4);
-			b3.disabled = locked || !state.canB3 || primaryB3;
-			if (primaryB3 || (!state.canB3 && !state.b3)) b3.checked = false;
-			const unchanged = same && state.managed && !!state.b3 === b3.checked;
-			start.disabled = locked || !state.online || invalid || unchanged || (b3.checked && b3.disabled);
-			b3Note.textContent = primaryB3 ? _('B3 is the selected primary band.') :
-				alreadyB3 ? _('B3 is already in your saved bands.') :
-				!state.canB3 ? _('The active and saved masks must match first.') :
-				_('Allows a secondary carrier while this cell is locked. Saved bands stay unchanged.');
+			const primary = (state.bandPlan || []).find(b => +freq.value >= b.low && +freq.value <= b.high);
+			const unsupported = !invalid && (!primary || !primary.primary);
+			const blocked = !invalid && primary && primary.saved === false;
+			extra.disabled = locked || !state.canExtend || blocked || unsupported;
+			const unchanged = same && state.managed && (state.extraBand || 0) === +extra.value;
+			start.disabled = !!(locked || !state.online || invalid || unsupported || blocked || unchanged ||
+				(+extra.value && extra.disabled));
 			unlock.disabled = locked || !state.lock;
 			unlock.hidden = !state.lock;
 			for (const [ input, max ] of [ [freq, 65535], [pci, 503] ])
@@ -148,9 +149,13 @@ return view.extend({
 			hint.textContent = !writable ? _('You have read-only access.') :
 				invalid && (freq.getAttribute('aria-invalid') === 'true' || pci.getAttribute('aria-invalid') === 'true')
 					? _('Use whole numbers. EARFCN is 0–65535 and PCI is 0–503.') :
+				unsupported ? messages.unsupported_band :
+				blocked ? messages.band_blocked :
 				!state.online && !locked ? _('LTE must pass the internet check before a test.') :
+				!optionalBand.hidden && !state.canExtend ? _('The active and saved masks must match first.') :
 				unchanged && !invalid ? _('This cell is already locked.') :
 				same && !invalid ? _('Use the existing lock without reconnecting LTE.') :
+				+extra.value ? _('The extra band is allowed only while locked. Saved bands stay unchanged.') :
 				_('Select a carrier above or enter a local cell.');
 			for (const [ i, b ] of Array.from(bands.children).entries()) {
 				const carrier = state.carriers[i];
@@ -184,14 +189,14 @@ return view.extend({
 		function ask(action) {
 			const test = action === 'test';
 			if (test ? start.disabled : unlock.disabled) return;
-			const args = test ? [ +freq.value, +pci.value, Number(b3.checked) ] : [];
+			const args = test ? [ +freq.value, +pci.value, +extra.value ] : [];
 			const same = test && state.lock && state.lock.earfcn === args[0] && state.lock.pci === args[1];
 			const key = state.generation;
 			ui.showModal(test ? _('Test this cell?') : _('Remove the cell lock?'), [
 				E('p', {}, test ? pair({ earfcn: args[0], pci: args[1] }) : pair(state.lock)),
 				E('p', {}, same ? _('Use the existing lock without reconnecting LTE.') :
 					_('LTE will disconnect. Stay on local Wi-Fi or Ethernet. Reconnecting can take about a minute.')),
-				test && args[2] ? E('p', {}, _('Temporary B3 will be tested with this cell.')) : '',
+				test && args[2] ? E('p', {}, _('B%d will be allowed temporarily with this cell.').format(args[2])) : '',
 				E('p', {}, test
 					? _('After the internet check passes, you have 30 seconds to keep the cell. Otherwise the router restores the previous selection automatically.')
 					: _('The modem will return to automatic cell selection.')),
@@ -227,10 +232,7 @@ return view.extend({
 			E('div', { 'class': 'cl-fields' }, [
 				E('label', { 'for': 'cell-earfcn' }, [ 'EARFCN', freq ]),
 				E('label', { 'for': 'cell-pci' }, [ 'PCI', pci ]),
-				start, unlock
-			]),
-			E('label', { 'class': 'cl-b3', 'for': 'cell-b3' }, [
-				b3, E('strong', {}, _('Allow temporary B3')), b3Note
+				optionalBand, start, unlock
 			]),
 			hint
 		]);
@@ -241,9 +243,19 @@ return view.extend({
 		function paint(data) {
 			state = data.state || {};
 			const p = state.phase;
+			const choices = (state.bandPlan || []).filter(b => b.saved === false).map(b => b.band);
+			if (state.extraBand && !choices.includes(state.extraBand)) choices.push(state.extraBand);
+			const key = choices.join(',');
+			if (choicesKey !== key || !extra.children.length) {
+				choicesKey = key;
+				extra.replaceChildren(E('option', { value: '0' }, _('None')),
+					...choices.map(band => E('option', { value: String(band) }, 'B' + band)));
+				optionalBand.hidden = !choices.length;
+				extra.value = String(state.extraBand || 0);
+			}
 			if (state.generation && formKey !== state.generation) {
 				formKey = state.generation;
-				b3.checked = !!state.b3;
+				extra.value = String(state.extraBand || 0);
 				if (state.lock && !freq.value && !pci.value) {
 					freq.value = state.lock.earfcn;
 					pci.value = state.lock.pci;
@@ -283,7 +295,7 @@ return view.extend({
 				confirm.hidden = p !== 'trial';
 				confirm.disabled = !writable || pending || queued || !left || !state.online ||
 					!!state.reason || !state.serving || pair(state.serving) !== pair(state.target) ||
-					pair(state.lock) !== pair(state.target) || (state.b3 && !state.canB3);
+					pair(state.lock) !== pair(state.target) || (state.extraBand && (!state.canExtend || state.activeMask === state.savedMask));
 				restore.hidden = ![ 'connecting', 'trial' ].includes(p);
 				restore.disabled = !writable || pending || queued;
 			}
@@ -307,7 +319,7 @@ return view.extend({
 			E('div', {}, [ _('Active mask'), active ]),
 			E('div', {}, [ _('Saved mask'), saved ])
 		]);
-		b3.addEventListener('change', updateForm);
+		extra.addEventListener('change', updateForm);
 		freq.addEventListener('input', updateForm);
 		pci.addEventListener('input', updateForm);
 		paint({ error: 'starting' });
@@ -324,8 +336,7 @@ return view.extend({
 				]),
 				bands, masks
 			]),
-			message, monitor, inputs, trial, log,
-			E('p', { 'class': 'cl-foot' }, _('ZTE MF289F · Vodafone DE B05 · The network decides which secondary carriers to activate.'))
+			message, monitor, inputs, trial, log
 		]);
 	}
 });

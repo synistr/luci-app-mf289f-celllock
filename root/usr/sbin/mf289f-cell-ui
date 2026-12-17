@@ -3,7 +3,7 @@
 set -eu
 call() { ubus call mf289f.celllock "$@"; }
 usage() {
-    echo 'Usage: mf289f-cell-ui {status|events|test EARFCN PCI [--b3]|confirm|restore|unlock}' >&2
+    echo 'Usage: mf289f-cell-ui {status|events|test EARFCN PCI [--band N]|confirm|restore|unlock}' >&2
     exit 2
 }
 action=${1:-status}
@@ -12,10 +12,14 @@ case "$action" in
     status|events) call "$action"; exit ;;
     test)
         . /usr/libexec/mf289f-celllock/modem.sh
-        (( $# == 3 || $# == 4 )) && valid_cell "$2" "$3" || usage
-        b3=0
-        if (( $# == 4 )); then [[ $4 == --b3 ]] || usage; b3=1; fi
-        printf -v extra ',"earfcn":%d,"pci":%d,"b3":%d' "$2" "$3" "$b3" ;;
+        (( $# == 3 || $# == 5 )) && valid_cell "$2" "$3" || usage
+        band=0
+        if (( $# == 5 )); then
+            . /usr/libexec/mf289f-celllock/bands.sh
+            [[ $4 == --band ]] && known_band "$5" || usage
+            band=$5
+        fi
+        printf -v extra ',"earfcn":%d,"pci":%d,"extraBand":%d' "$2" "$3" "$band" ;;
     confirm|restore|unlock) (( $# == 1 )) || usage ;;
     *) usage ;;
 esac
