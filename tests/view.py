@@ -51,7 +51,7 @@ window.events = [
     {age:4, code:'confirmed', cell:state.serving}
 ];
 window.rpc = {declare: spec => async (...args) => {
-    if (spec.method === 'status') return {state, remaining:29};
+    if (spec.method === 'status') return {state, remaining:29, queued:window.queued, age:window.age};
     if (spec.method === 'events') return {events};
     window.sent=[spec.method, ...args]; return {queued:true};
 }};
@@ -83,6 +83,8 @@ with sync_playwright() as pw:
         page.evaluate(setup)
         page.evaluate("source => document.body.append(new Function(source)().render())", js)
         page.evaluate("refresh()")
+        allow = page.locator(".cl-note button")
+        assert not allow.is_visible()
         assert page.locator(".mf-cell > :last-child").evaluate("el => el.matches('.cl-log')")
         page.locator(".cl-band").nth(1).click()
         page.locator("#cell-extra").select_option("3")
@@ -122,7 +124,35 @@ with sync_playwright() as pw:
         page.evaluate("() => { state.reason='legacy'; state.phase='blocked'; return refresh(); }")
         assert not page.locator(".cl-fields").is_visible()
         assert page.locator(".cl-band").first.is_disabled()
+        assert not allow.is_visible()
+        page.evaluate("""() => {
+            state.reason='untested'; state.firmware='OTHER_B06'; state.generation='other';
+            return refresh();
+        }""")
+        assert "OTHER_B06" in page.locator(".cl-note").inner_text()
+        assert allow.inner_text() == ("Trotzdem verwenden" if locale == "de" else "Use anyway")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.evaluate("() => { window.queued=true; return refresh(); }")
+        assert allow.is_disabled()
+        page.evaluate("() => { window.queued=false; window.age=30; return refresh(); }")
+        assert allow.is_disabled()
+        page.evaluate("() => { window.age=0; return refresh(); }")
+        allow.click()
+        assert page.evaluate("sent") == ["allow", "other"]
+        assert not page.locator("#modal").count()
+        page.evaluate("() => { state.phase='recovery'; return refresh(); }")
+        assert allow.is_enabled() and allow.is_visible()
+        page.evaluate("() => { state.phase='blocked'; return refresh(); }")
+        for reason in ("unsupported", "unidentified", "unreadable", "storage"):
+            page.evaluate("reason => { state.reason=reason; return refresh(); }", reason)
+            assert not allow.is_visible()
+        page.evaluate("""source => {
+            state.reason='untested'; L.hasViewPermission=() => false;
+            document.body.replaceChildren(new Function(source)().render());
+            return refresh();
+        }""", js)
+        assert not allow.is_visible()
         assert not errors, errors
-        print("PASS", locale, "view, mobile width, B3, log, confirmation and read-only mode")
+        print("PASS", locale, "view, mobile width, B3, log, confirmation, firmware opt-in and read-only mode")
         page.close()
     browser.close()

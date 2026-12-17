@@ -39,6 +39,20 @@ eq "$(carriers "$raw" "$pcell")" '{"earfcn":9460,"pci":210,"band":28,"mhz":10.0}
 eq "$(carriers "$raw" 01c900220b)" ''
 echo "PASS  NAS frames, cell ranges, unknown band, CA states"
 
+(
+    at() { [[ $1 == 'AT+CGMR' ]] && printf '%s\n' "$reply"; }
+    reply=$'AT+CGMR\n\n'"$FW"$'\nOK'
+    eq "$(modem_firmware)" "$FW"
+    reply='+CGMR: "OTHER_B06-1.0"'
+    eq "$(modem_firmware)" OTHER_B06-1.0
+    for reply in '' OK ERROR '+CME ERROR: 13' 'BAD"1' 'A1 B2' $'A1\nB2' $'A1\nERROR'; do
+        reject modem_firmware
+    done
+    at() { echo "$FW"; return 1; }
+    reject modem_firmware
+)
+echo "PASS  firmware query, echo, quoted revision, ambiguous and failed replies"
+
 frame=011e008003070201003400120002040000000000150800c100088820000000
 eq "$(parse_reply "$frame" 07 3400)" c100088820000000
 reject parse_reply "${frame/150800/150700}" 07 3400
@@ -98,7 +112,11 @@ link_up() { [[ $linked == true ]]; }
 default=c100088820000000 plus=c500088820000000
 nv=$default modem_mask=$default net=true awake=true allow_band=true mwrite=0 switches=0
 reachable() { [[ $net == true ]]; }
-at() { if [[ $awake == true ]]; then echo OK; fi; }
+sim_fw=$FW
+at() {
+    if [[ $1 == 'AT+CGMR' ]]; then echo "$sim_fw"
+    elif [[ $awake == true ]]; then echo OK; fi
+}
 serving_cell() { [[ $awake == true ]] && echo "${camp-$modem}"; }
 saved_mask() { echo "$nv"; }
 read_nas() { if [[ $1 == d700 ]]; then echo "$modem"; else echo "$modem_mask"; fi; }
@@ -122,6 +140,78 @@ act() {
     process_request
     publish
 }
+(
+    sim_fw=TEST_B06
+    tick
+    eq "$reason" legacy
+    act allow
+    eq "$allowed_fw" ''
+    legacy=0 valid=0
+    tick
+    act allow
+    eq "$allowed_fw/$reason" /unsupported
+    valid=1 sim_fw=ERROR
+    tick
+    act allow
+    eq "$allowed_fw/$reason" /unidentified
+    sim_fw=TEST_B06
+    ( read_nas() { return 1; }; tick; act allow; eq "$allowed_fw/$reason" /unreadable )
+    tick
+    eq "$phase/$reason/$firmware" blocked/untested/TEST_B06
+    act test 2850 201
+    eq "$writes" 0
+    key=$generation
+    sim_fw=TEST_B07
+    act allow
+    eq "$allowed_fw/$notice" /stale
+    [[ $key != "$generation" ]]
+    tick
+    act allow
+    tick
+    eq "$phase/$allowed_fw/$writes" ready/TEST_B07/0
+    [[ ! -e $journal ]]
+    act test 2850 201
+    eq "$kind" trial
+    allowed_fw='' phase=starting
+    load_record
+    tick
+    eq "$phase/$allowed_fw/$modem" ready/TEST_B07/00
+    act test 2850 201
+    tick
+    act confirm
+    allowed_fw='' phase=starting
+    load_record
+    tick
+    eq "$kind/$phase/$allowed_fw" managed/ready/TEST_B07
+    sim_fw=TEST_B08
+    tick
+    act unlock
+    eq "$reason/$modem" untested/01c900220b
+    act allow
+    allowed_fw='' phase=starting
+    load_record
+    tick
+    eq "$phase/$allowed_fw" ready/TEST_B08
+    act unlock
+    eq "$kind/$modem" idle/00
+    [[ ! -e $journal ]]
+    # A different firmware during a pending rollback must be approved separately.
+    tick
+    act test 2850 201
+    sim_fw=TEST_B09 allowed_fw='' phase=starting
+    load_record
+    tick
+    eq "$phase/$reason/$modem" recovery/untested/01c900220b
+    act allow
+    tick
+    eq "$kind/$phase/$modem" idle/ready/00
+    [[ ! -e $journal ]]
+    echo "managed 00 01c900220b 0 - - fw=ERROR" > "$journal"
+    reject load_record
+    rm "$journal"
+)
+echo "PASS  explicit firmware opt-in, stale version, trial recovery, managed restart and unlock"
+
 tick
 eq "$phase/$reason" blocked/legacy
 act test 2850 201

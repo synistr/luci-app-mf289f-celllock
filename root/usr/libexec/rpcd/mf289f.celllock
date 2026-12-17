@@ -4,7 +4,7 @@ umask 077
 run=/var/run/mf289f-cell-ui
 
 if [[ $1 == list ]]; then
-    echo '{"status":{},"events":{},"test":{"generation":"","earfcn":0,"pci":0,"extraBand":0},"unlock":{"generation":""},"confirm":{"generation":""},"restore":{"generation":""}}'
+    echo '{"status":{},"events":{},"allow":{"generation":""},"test":{"generation":"","earfcn":0,"pci":0,"extraBand":0},"unlock":{"generation":""},"confirm":{"generation":""},"restore":{"generation":""}}'
     exit
 fi
 reject() { printf '{"error":"%s"}\n' "$1"; exit 0; }
@@ -42,6 +42,8 @@ key=$(jsonfilter -s "$payload" -e '@.generation') || reject invalid
 [[ $key == "$generation" ]] || reject stale
 freq=0 pci=0 extraBand=0
 case "$phase/$2" in
+    blocked/allow|recovery/allow)
+        [[ $(jsonfilter -s "$data" -e '@.reason') == untested ]] || reject unavailable ;;
     ready/test)
         freq=$(jsonfilter -s "$payload" -e '@.earfcn') || reject invalid
         pci=$(jsonfilter -s "$payload" -e '@.pci') || reject invalid

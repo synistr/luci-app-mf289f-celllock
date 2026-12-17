@@ -33,7 +33,7 @@ sed -e "s|@FEED@|$feed|g" -e "s|@KEY_SHA256@|$digest|g" scripts/install.sh.in > 
     installer=$(sha256sum install.sh | cut -d ' ' -f1)
     cat > ../release.md <<NOTES
 Install on the MF289F with OpenWrt 25.12 from a local SSH connection.
-Check the [modem requirements](https://github.com/synistr/luci-app-mf289f-celllock#compatibility) first.
+See the [tested setup and firmware options](https://github.com/synistr/luci-app-mf289f-celllock#tested-on).
 
 \`\`\`sh
 (f=\$(mktemp) && trap 'rm -f "\$f"' EXIT && wget -O "\$f" $feed/install.sh && echo "$installer  \$f" | sha256sum -c - && sh "\$f")
