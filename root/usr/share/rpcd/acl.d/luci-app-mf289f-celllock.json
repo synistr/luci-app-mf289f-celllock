@@ -1,0 +1,7 @@
+{
+	"luci-app-mf289f-celllock": {
+		"description": "View and manage the primary LTE cell on a ZTE MF289F",
+		"read": { "ubus": { "mf289f.celllock": [ "status" ] } },
+		"write": { "ubus": { "mf289f.celllock": [ "test", "confirm", "restore", "unlock" ] } }
+	}
+}

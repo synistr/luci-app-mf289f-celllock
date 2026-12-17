@@ -1,0 +1,5 @@
+dist/
+.tools/
+*.key
+*.pem
+*.apk

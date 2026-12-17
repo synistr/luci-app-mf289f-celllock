@@ -1,0 +1,48 @@
+#!/bin/bash
+set -u
+umask 077
+run=/var/run/mf289f-cell-ui
+
+if [[ $1 == list ]]; then
+    echo '{"status":{},"test":{"generation":"","earfcn":0,"pci":0},"unlock":{"generation":""},"confirm":{"generation":""},"restore":{"generation":""}}'
+    exit
+fi
+reject() { printf '{"error":"%s"}\n' "$1"; exit 0; }
+[[ $1 == call && -d $run ]] || reject stopped
+if flock -n "$run/worker.lock" true; then reject stopped; fi
+read -r ticks _ </proc/uptime
+now=${ticks%%.*}
+if [[ $2 == status ]]; then
+    echo "$((now + 20))" > "$run/demand"
+fi
+[[ -s $run/snapshot ]] || reject starting
+read -r stamp deadline phase generation data < "$run/snapshot" || reject starting
+if [[ $2 == status ]]; then
+    remaining=$((deadline > now ? deadline - now : 0))
+    queued=false
+    [[ -e $run/request ]] && queued=true
+    printf '{"state":%s,"remaining":%d,"age":%d,"queued":%s}\n' "$data" "$remaining" "$((now - stamp))" "$queued"
+    exit
+fi
+# rpcd supplies a single JSON object via stdin. Never execute any part of it.
+payload=$(cat)
+key=$(jsonfilter -s "$payload" -e '@.generation') || reject invalid
+[[ $key == "$generation" ]] || reject stale
+freq=0 pci=0
+case "$phase/$2" in
+    ready/test)
+        freq=$(jsonfilter -s "$payload" -e '@.earfcn') || reject invalid
+        pci=$(jsonfilter -s "$payload" -e '@.pci') || reject invalid
+        # shellcheck source=../mf289f-celllock/modem.sh
+        . /usr/libexec/mf289f-celllock/modem.sh
+        valid_cell "$freq" "$pci" || reject invalid ;;
+    ready/unlock|trial/confirm|trial/restore|connecting/restore) ;;
+    *) reject unavailable ;;
+esac
+[[ $2 == restore ]] || (( now - stamp <= 25 )) || reject stale
+exec 8>"$run/submit.lock" || reject busy
+flock -n 8 || reject busy
+[[ ! -e $run/request ]] || reject busy
+printf '%s %s %s %s\n' "$2" "$key" "$freq" "$pci" > "$run/incoming" || reject busy
+mv -f "$run/incoming" "$run/request" || reject busy
+echo '{"queued":true}'

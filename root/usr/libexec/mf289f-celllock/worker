@@ -1,0 +1,257 @@
+#!/bin/bash
+# Single procd worker. rpcd only queues validated requests and reads snapshots.
+set -u -o pipefail
+umask 077
+# shellcheck source=modem.sh
+. "$(dirname "${BASH_SOURCE[0]}")/modem.sh"
+
+run=/var/run/mf289f-cell-ui
+journal=/etc/mf289f-cell-ui.state
+kind=idle before=00 target=00 prior=0
+phase=starting notice='' reason='' current='' serving='' carriers_json='' online=false
+deadline=0 lost=0 generation='' last_key='' next=0 stop=0
+last_notice='' notice_until=0
+clock() {
+    local ticks
+    read -r ticks _ </proc/uptime
+    now=${ticks%%.*}
+}
+
+# Only two single-cell lists and an ownership flag go to flash, on transitions.
+# Never source modem data or requests. A pending trial is undone on worker startup.
+save_record() {
+    local mode=$1 old=$2 new=$3 owner=$4
+    if [[ $mode == idle ]]; then
+        rm -f "$journal" || return 1
+    else
+        printf '%s %s %s %s\n' "$mode" "$old" "$new" "$owner" > "$journal.new" &&
+            mv -f "$journal.new" "$journal" || return 1
+    fi
+    sync
+    kind=$mode before=$old target=$new prior=$owner
+}
+
+load_record() {
+    [[ -e $journal ]] || return 0
+    local mode old new owner extra
+    read -r mode old new owner extra < "$journal" &&
+        [[ $mode =~ ^(trial|managed|clear)$ && $owner =~ ^[01]$ && -z $extra ]] &&
+        valid_list "$old" && valid_list "$new" && [[ $new != 00 && $old != "$new" ]] || return 1
+    if [[ $mode != trial ]]; then
+        [[ $owner == 0 && $old == 00 ]] || return 1
+    elif [[ $owner == 1 && $old == 00 ]]; then
+        return 1
+    fi
+    kind=$mode before=$old target=$new prior=$owner
+}
+
+publish() {
+    local key="$phase/$kind/$current/$reason"
+    clock
+    if [[ $last_notice != "$notice" ]]; then
+        notice_until=$((now + 45))
+        last_notice=$notice
+    elif (( now >= notice_until )) && [[ $phase == ready && $notice != fallback ]]; then
+        notice='' last_notice=''
+    fi
+    if [[ $last_key != "$key" ]]; then
+        read -r generation < /proc/sys/kernel/random/uuid || exit 1
+        last_key=$key
+    fi
+    printf '%s %s %s %s {"phase":"%s","generation":"%s","reason":"%s","notice":"%s","online":%s,"managed":%s,"lock":%s,"serving":%s,"target":%s,"previous":%s,"carriers":[%s]}\n' \
+        "$now" "$deadline" "$phase" "$generation" "$phase" "$generation" "$reason" "$notice" "$online" \
+        "$([[ $kind == managed ]] && echo true || echo false)" \
+        "$(cell_json "$current")" "$(cell_json "$serving")" "$(cell_json "$target")" \
+        "$(cell_json "$before")" "$carriers_json" > "$run/snapshot.new" &&
+        mv -f "$run/snapshot.new" "$run/snapshot"
+}
+
+read_list() (
+    exec 9>/var/lock/qmi.lock || return 1
+    flock -w 4 9 && nas d700
+)
+
+snapshot() {
+    reason='' current='' serving='' carriers_json='' online=false
+    compatible || { reason=unsupported; return 1; }
+    serving=$(serving_cell "$(at 'AT+ZCELLINFO?')") || serving=''
+    carriers_json=$(carriers "$(at 'AT+ZCAINFO?')" "$serving")
+    link_up && online=true
+    current=$(read_list) || { current=''; reason=unreadable; return 1; }
+    if legacy_active; then reason=legacy; return 1; fi
+    return 0
+}
+
+# A power cut may have happened between CFUN=4 and bringing LTE back up.
+resume_lte() (
+    exec 7>/var/lock/mf289f-celllock-op.lock || return 1
+    flock -w 3 7 || return 1
+    exec 8>/var/lock/lte-reconnect.lock || return 1
+    flock -w 5 8 && compatible && ! legacy_active || return 1
+    if ! at 'AT+CFUN?' | grep -Eq '^[+]CFUN: *1[[:space:]]*$'; then
+        radio 1 || return 1
+    fi
+    link_up || timeout -k 1 10 ifup lte >/dev/null 2>&1
+)
+
+# Resolve only our own pending write. If a third party changed the list, leave it alone.
+recover() {
+    local dest=$before
+    phase=restoring deadline=0 lost=0
+    publish
+    if ! snapshot; then phase=recovery; return; fi
+    if [[ $current == "$target" ]]; then
+        if ! change_cell "$target" "$dest"; then
+            phase=recovery reason=restore_failed
+            return
+        fi
+    elif [[ $current == "$dest" ]]; then
+        if ! resume_lte; then phase=recovery reason=restore_failed; return; fi
+    else
+        phase=recovery reason=conflict
+        return
+    fi
+    if [[ $(read_list) != "$dest" ]]; then phase=recovery reason=restore_failed; return; fi
+    if [[ $prior == 1 ]]; then
+        save_record managed 00 "$dest" 0 || { phase=recovery; reason=storage; return; }
+    else
+        save_record idle 00 00 0 || { phase=recovery; reason=storage; return; }
+    fi
+    phase=ready current=$dest online=false serving='' carriers_json=''
+    [[ -n $notice ]] || notice=restored
+}
+
+clear_lock() {
+    save_record clear 00 "$current" 0 || { notice=storage; return; }
+    recover
+}
+
+start_trial() {
+    local proposed=$1 own=0
+    [[ $online == true && $current != "$proposed" ]] || { notice=unavailable; return; }
+    [[ $kind == managed ]] && own=1
+    save_record trial "$current" "$proposed" "$own" || { notice=storage; return; }
+    phase=applying lost=0
+    publish
+    if ! change_cell "$before" "$target"; then
+        notice=failed
+        recover
+        return
+    fi
+    clock
+    phase=connecting deadline=$((now + 90)) online=false current=$target serving='' carriers_json=''
+}
+
+evaluate() {
+    clock
+    if [[ $kind == trial ]]; then
+        if [[ $phase == recovery || $phase == starting || $phase == restoring ]]; then
+            recover
+        elif (( now >= deadline )); then
+            if [[ $phase == connecting ]]; then notice=failed; else notice=expired; fi
+            recover
+        elif [[ -z $reason && $current != "$target" ]]; then
+            notice=failed
+            recover
+        elif [[ $phase == connecting && -z $reason && $online == true && $serving == "$target" ]]; then
+            phase=trial deadline=$((now + 120))
+        fi
+        return
+    fi
+    if [[ $kind == clear ]]; then recover; return; fi
+    if [[ -n $reason ]]; then phase=blocked; lost=0; return; fi
+    phase=ready
+    [[ $kind == managed ]] || return 0
+    if [[ $current != "$target" ]]; then
+        # A manual/external unlock revokes ownership. Never reassert a saved lock.
+        save_record idle 00 00 0 || { reason=storage; phase=blocked; }
+        lost=0 notice=changed
+    elif [[ $online == true && ( -z $serving || $serving == "$target" ) ]]; then
+        # A missing AT reading alone is not evidence that the cell changed.
+        lost=0
+    elif (( lost == 0 )); then
+        lost=$now
+    elif (( now - lost >= 180 )); then
+        notice=fallback
+        clear_lock
+    fi
+}
+
+# Check again after taking a fresh snapshot. A stale browser cannot confirm a later trial.
+process_request() {
+    local op key freq pci extra previous=$current proposed
+    read -r op key freq pci extra < "$run/request" || return
+    [[ $key == "$generation" && -z $extra ]] || { notice=stale; return; }
+    snapshot || :
+    clock
+    if [[ $op == restore && $kind == trial ]]; then notice=restored; recover; return; fi
+    if [[ -n $reason || $previous != "$current" ]]; then notice=stale; return; fi
+    notice=''
+    case "$phase/$op" in
+        ready/test)
+            proposed=$(encode "$freq" "$pci") || { notice=unavailable; return; }
+            start_trial "$proposed" ;;
+        ready/unlock)
+            [[ $current != 00 ]] || { notice=unavailable; return; }
+            notice=cleared
+            clear_lock ;;
+        trial/confirm)
+            if (( now < deadline )) && [[ $kind == trial && $current == "$target" &&
+                $serving == "$target" && $online == true ]]; then
+                if save_record managed 00 "$target" 0; then
+                    phase=ready deadline=0 lost=0 notice=confirmed
+                else
+                    notice=storage
+                    recover
+                fi
+            else
+                notice=failed
+                recover
+            fi ;;
+        *) notice=stale ;;
+    esac
+}
+
+main() {
+    mkdir -p "$run" || exit 1
+    chmod 700 "$run" || exit 1
+    exec 5>"$run/worker.lock" || exit 1
+    flock -n 5 || exit 1
+    rm -f "$run/request" "$run/snapshot"
+    trap 'stop=1' TERM INT
+    if ! load_record; then
+        logger -t mf289f-cell-ui 'Invalid recovery record. Modem changes disabled.'
+        phase=blocked reason=storage
+        publish
+        while (( !stop )); do sleep 1; done
+        return
+    fi
+    local demand=0 interval
+    while (( !stop )); do
+        clock
+        if [[ -e $run/request ]]; then
+            process_request
+            last_key='' last_notice=''
+            publish
+            rm -f "$run/request"
+            next=0
+        fi
+        [[ ! -s $run/demand ]] || read -r demand < "$run/demand" || demand=0
+        if (( now >= next )) && [[ $kind != idle || $phase == starting || $now -le $demand ]]; then
+            snapshot || :
+            evaluate
+            publish
+            interval=15
+            (( now <= demand )) && interval=6
+            [[ $kind == trial ]] && interval=3
+            [[ $phase == recovery ]] && interval=20
+            next=$((now + interval))
+        fi
+        sleep 1
+    done
+    # SIGKILL or a power loss leaves the same recovery record for the next start.
+    if [[ $kind == trial || $kind == clear ]]; then recover; fi
+    rm -f "$run/snapshot"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main; fi

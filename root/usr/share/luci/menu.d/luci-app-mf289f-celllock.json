@@ -1,0 +1,11 @@
+{
+	"admin/network/mf289f-celllock": {
+		"title": "LTE cell lock",
+		"order": 65,
+		"action": {
+			"type": "view",
+			"path": "network/mf289f-celllock"
+		},
+		"depends": { "acl": [ "luci-app-mf289f-celllock" ] }
+	}
+}
