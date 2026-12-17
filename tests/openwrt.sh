@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Host-side integration test. Only the disposable container runs OpenWrt commands.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$PWD/.tools:$PATH"
+grep -q "^feed='http://127.0.0.1:8123'" dist/feed/install.sh || {
+    echo 'Build the loopback test feed with tests/feed.sh first' >&2
+    exit 1
+}
+case $(uname -m) in
+    aarch64) target=armsr/armv8; hash=8fcb00eb886d9add37e111a4ec43d47d57aa74742281c6a8f348a7a7ec37edb7 ;;
+    x86_64) target=x86/64; hash=55e52bb34de582a1ebe56bd50f94ff54ac7c77f5bca9cae807656d1930456da4 ;;
+    *) exit 1 ;;
+esac
+tmp=$(mktemp -d)
+cleanup() {
+    if [[ -n ${image:-} ]]; then docker image rm "$image" >/dev/null || :; fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+url=https://downloads.openwrt.org/releases/25.12.6/targets/$target
+curl -fsSL --retry 3 "$url/openwrt-25.12.6-${target/\//-}-rootfs.tar.gz" -o "$tmp/rootfs.tar.gz"
+echo "$hash  $tmp/rootfs.tar.gz" | sha256sum -c -
+image=$(docker import "$tmp/rootfs.tar.gz")
+mkdir "$tmp/deps"
+run=(docker run --network none --rm -i -v "$tmp/deps:/deps:ro" -v "$PWD/dist:/dist:ro"
+    -v "$PWD/tests/fake-modem.sh:/fake-modem.sh:ro" "$image" /bin/sh)
+
+# Fetch the signed OpenWrt indexes and just the missing dependencies outside
+# Docker. The test router resolves and verifies them without a network adapter.
+"${run[@]}" -c 'cat /etc/apk/repositories.d/distfeeds.list' > "$tmp/feeds"
+i=0
+while read -r repo; do
+    [[ $repo == https://downloads.openwrt.org/releases/25.12.6/*/packages.adb ]] || continue
+    [[ $repo =~ /(base|luci|packages|kmods/[^/]+)/packages.adb$ ]] || continue
+    dir=$tmp/deps/$((++i))
+    mkdir "$dir"
+    echo "${repo%/*}" > "$dir/url"
+    curl -fsSL --retry 3 "$repo" -o "$dir/packages.adb"
+    echo "/deps/$i/packages.adb" >> "$tmp/deps/repos"
+    apk.static adbdump "$dir/packages.adb" | awk -v dir="$dir" '
+        /^  - name:/ {name=$3} /^    version:/ {print name,$2,dir}' >> "$tmp/names"
+done < "$tmp/feeds"
+deps=$(sed -n 's/^  DEPENDS:=//p' Makefile | tr -d '+')
+"${run[@]}" -c 'apk add --simulate --no-network --repositories-file /deps/repos "$@"' sh $deps > "$tmp/plan"
+while read -r name version; do
+    dir=$(awk -v n="$name" -v v="$version" '$1==n && $2==v {print $3; exit}' "$tmp/names")
+    file=$name-$version.apk
+    curl -fsSL --retry 3 "$(cat "$dir/url")/$file" -o "$dir/$file"
+done < <(sed -nE 's/.*Installing ([^ ]+) \(([^)]+)\).*/\1 \2/p' "$tmp/plan")
+
+"${run[@]}" <<'ROUTER'
+set -eu
+mkdir -p /var/run /var/lock /tmp/etc /tmp/sysinfo
+ubusd &
+sleep 1
+procd -S &
+sleep 1
+/etc/init.d/rpcd start
+cp /deps/repos /etc/apk/repositories.d/distfeeds.list
+echo zte,mf289f > /tmp/sysinfo/board_name
+uhttpd -h /dist/feed -p 127.0.0.1:8123
+sleep 1
+sed -n '/^(f=/p' /dist/release.md >/tmp/install
+test -s /tmp/install
+sh /tmp/install
+sleep 2
+test "$(mf289f-cell-ui status | jsonfilter -e '@.state.reason')" = unsupported
+cli=mf289f-cell-ui
+service=/etc/init.d/$cli
+check() {
+    for delay in 1 2 3 4 5 6 7 8 9 10; do
+        value=$("$cli" status | jsonfilter -e "@.state.$1") || :
+        if [ "$value" = "$2" ]; then echo "PASS $1 $2"; return 0; fi
+        sleep 1
+    done
+    "$cli" status
+    "$cli" events
+    exit 1
+}
+"$service" stop
+sleep 1
+cat /fake-modem.sh >> /usr/libexec/mf289f-celllock/modem.sh
+rm -f /tmp/down
+echo 00 > /tmp/simcell
+echo c100088820000000 > /tmp/simmask
+"$service" start
+sleep 1
+check phase ready
+check canExtend true
+"$cli" test 100 110 --band 3
+check phase trial
+check activeMask 00000020880800c5
+check savedMask 00000020880800c1
+"$cli" confirm
+check managed true
+"$service" stop
+sleep 2
+test "$(cat /tmp/simmask)" = c100088820000000
+"$service" start
+sleep 1
+check managed true
+check activeMask 00000020880800c5
+"$cli" unlock
+check managed false
+check notice cleared
+test "$(cat /tmp/simcell)" = 00
+test "$(cat /tmp/simmask)" = c100088820000000
+"$cli" test 100 110 --band 3
+check phase trial
+touch /tmp/down
+sleep 9
+check notice failed
+rm /tmp/down
+check online true
+"$cli" test 100 110 --band 3
+check phase trial
+sleep 32
+check notice expired
+test "$(cat /tmp/simcell)" = 00
+test "$(cat /tmp/simmask)" = c100088820000000
+"$cli" events | jsonfilter -e '@.events[*].code'
+ROUTER

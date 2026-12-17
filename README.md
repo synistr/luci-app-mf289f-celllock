@@ -1,50 +1,70 @@
 # LTE cell lock for the ZTE MF289F
 
-[Deutsch](README.de.md) · LuCI app for OpenWrt 25.12.6
+[Deutsch](README.de.md) · LuCI and SSH for OpenWrt 25.12.6
 
-Choose a primary LTE cell by EARFCN and PCI in **Network → LTE cell lock**. The page shows the current serving cell, the modem’s lock and the active carriers separately. Selecting a carrier fills the form. It takes an explicit test and confirmation to keep a new lock.
+Choose a primary LTE cell by EARFCN and PCI in **Network → LTE cell lock**. Test it before saving. The router restores the previous selection if the connection fails or you leave the test unconfirmed.
 
-![LuCI with simulated carriers and B7 selected for a test](assets/panel-en.png)
+![LuCI with simulated LTE carriers and the recent event log](assets/panel-en.png)
 
 ## Compatibility
 
 - MF289F Ver.A(T2), originally Vodafone Germany B08, with modem firmware `BD_VDFDEMF289F1V1.0.0B05`.
-- Follow the [QMI setup](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) first. The app expects the logical interface `lte` on `/dev/cdc-wdm0` with `wwan0` and `/dev/ttyUSB1` on the same modem.
-- The worker checks the board, USB devices, modem revision and QMI list. Other firmware, missing devices and lists containing multiple cells disable changes.
-- The app leaves band preferences alone. The network chooses secondary carriers, so locking a cell cannot guarantee 4CA. A secondary carrier may be unavailable as a primary.
+- Follow the [QMI setup](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) first. Use the logical interface `lte` on `/dev/cdc-wdm0` with `wwan0` and `/dev/ttyUSB1` on the same modem.
+- A different modem, missing devices or multiple locked cells disable changes. The existing `mf289f-celllock` service also makes the app read-only while running or enabled.
+- The app checks internet access by pinging 1.1.1.1 and, if needed, 9.9.9.9 over `wwan0`. One must respond. ICMP filtering can look like an outage. This check does not verify DNS or application traffic.
 
-The status reader was checked on the actual B05 modem. The new app’s write and recovery paths were tested with a simulated modem on OpenWrt. The underlying QMI cell lock was previously tested separately on hardware.
+The status reader and the underlying cell-lock method have been checked on a B05 modem. This version’s integrated write, temporary band and recovery paths have only been exercised with simulated hardware. Keep local access.
 
-## Install and test locally
+## Install and update
 
-Use a wired LAN or local Wi-Fi connection. **A test interrupts LTE and writes a lock that may survive a modem reboot.** Keep local access until recovery is complete. Back up your settings first.
+This is a local development build. The public feed is not live. [Build and release instructions](BUILD.md) cover local tests and the release process.
 
-For a locally built, unsigned APK, verify the package against a trusted checksum before installing. Copy the package to the router and run the following over SSH while LTE can still download dependencies.
+Once published, use the SSH command in the latest release. It verifies the installer and public key, adds the signed package source and installs the app by name. This grants the feed key system-wide APK trust. Only proceed if you trust its publisher. Reopen LuCI after installation.
+
+Finish any active test before an update. Use **System → Software** in LuCI or the following command after installing the feed.
 
 ```sh
-apk update
-apk add --allow-untrusted /tmp/luci-app-mf289f-celllock-0.1.0-r2.apk
+apk update && apk upgrade luci-app-mf289f-celllock
 ```
 
-Reopen LuCI. The package starts the `mf289f-cell-ui` service. With no saved trial or managed lock it only reads status.
+The installer also migrates a locally installed APK to the feed. Updates restart an enabled worker. No scheduled upgrade is installed.
 
-1. Select an active carrier or enter your own local EARFCN (0–65535) and PCI (0–503). Use the values from your site.
-2. Select **Test lock** and review the pair before starting. After bringing LTE back up, the service allows 90 seconds to see the requested serving cell, matching lock readback and an active LTE interface.
-3. Check internet access and performance yourself. **Keep this cell** confirms within 120 seconds of reconnection. **Restore previous selection** rolls back immediately. The timer runs on the router even if the browser closes.
-4. **Unlock** clears the cell list and restores automatic selection. It does not change the enabled LTE bands.
+## Test a cell
 
-The service monitors confirmed locks. After 180 seconds without the LTE link or the requested serving cell, it attempts to clear its own lock. It checks interface and radio state. It cannot detect every internet outage. Missing modem responses can delay recovery.
+**A cell change interrupts LTE and can survive a modem reboot.** Use Ethernet or local Wi-Fi. Back up your settings first. Keep the router powered on during recovery.
 
-## Recovery and coexistence
+1. Select a carrier or enter your local EARFCN (0–65535) and PCI (0–503). Choosing a carrier only fills the form.
+2. Leave **Temporary band** set to **None** or choose one extra band. The menu lists supported bands excluded by your saved mask. It stays hidden if none are missing. The active and saved masks must match unless the app owns the temporary difference. Your stored band selection stays intact. The network chooses secondary carriers, so this cannot guarantee 4CA.
+3. Choose **Test lock**. After bringing LTE back up, the router checks the requested cell, modem lock and internet access. It starts rollback if a responding modem still lacks the target cell at 20 seconds, or the connection is not ready at 60 seconds. Modem operations and reconnecting to the previous cell take additional time.
+4. Once the checks pass, choose **Keep this cell** within **30 seconds**. Two consecutive failed checks during confirmation also trigger rollback. Use **Restore previous selection** to cancel sooner. Closing the browser does not stop recovery.
+5. **Unlock** restores automatic cell selection. The app only withdraws its own temporary band change.
 
-An enabled or running `mf289f-celllock` service makes the app read-only. Decide which controller to use while connected locally. Stopping that older service can change the temporary band mask. The app does not import custom band policies. Avoid simultaneous changes from another modem tool.
+To take over a lock from the old service, stop and disable that service locally first. Verify the saved bands and current lock. Select the same cell, choose the desired band option, test and confirm. This path avoids cycling LTE. The app does not import the old service’s configuration or notifications.
 
-The worker uses QMI NAS `0x00AF` and reads the list back with `0x00D7`. It journals the previous selection before testing. An interrupted trial triggers recovery on startup. A conflicting lock pauses recovery. Check **System → Startup**, the modem connection and the page status before retrying. Reinstalling the app does not itself clear the modem.
+The B05 band list includes B1, B3, B7, B8, B20, B28, B32 and B38. The worker uses [standard LTE EARFCN ranges](https://www.etsi.org/deliver/etsi_TS/136100_136199/136101/18.12.00_60/ts_136101v181200p.pdf#page=195). B32 is downlink only. A band excluded by the saved mask cannot serve as the primary. A listed band may be unavailable at your site.
 
-Before removing the app or upgrading the firmware, finish any pending trial, unlock and verify automatic selection and LTE service. Then run `apk del luci-app-mf289f-celllock`. The modem can retain a lock without the app.
+## Supervision and recovery
 
-## Build and test
+The worker checks a managed lock every 15 seconds, more often while the page is open. It reapplies the extra band only after matching the modem lock, the serving cell, the saved mask and internet access. It withdraws the temporary change on loss of these conditions, unlock or a clean service stop. A changed third-party band mask is left alone.
 
-In a matching [OpenWrt SDK](https://downloads.openwrt.org/releases/25.12.6/targets/ipq40xx/generic/), prepare the LuCI and packages feeds and copy this directory to `package/luci-app-mf289f-celllock`. Select the app as a module in `make menuconfig`, then run `make package/luci-app-mf289f-celllock/compile V=s`. The package includes English and German.
+After the first 90 seconds of router uptime, a responsive modem without internet triggers emergency release after 90 seconds without the selected cell or 180 seconds without internet. A missing modem response can delay recovery. The worker rechecks the lock before writing and does not reassert externally changed locks. During recovery a conflicting selection pauses changes.
 
-Run `bash tests/backend.sh` and `node --check htdocs/luci-static/resources/view/network/mf289f-celllock.js` from the app directory. The tests use synthetic cells and temporary storage. They do not require a router.
+The event log keeps up to 100 events for 24 hours in RAM and clears on reboot. The small persistent recovery record stores the cell selection and band policy at transitions. A restart during a test triggers rollback.
+
+Use the same worker from SSH. Replace the example numbers with a local cell. Optionally append `--band N` to the test command. Use a band number offered by the form.
+
+```sh
+mf289f-cell-ui status
+mf289f-cell-ui events
+mf289f-cell-ui test 2850 201
+```
+
+Check `status` for `phase: trial`, then use `mf289f-cell-ui confirm` or `mf289f-cell-ui restore`. A queued request still needs modem verification. Run `mf289f-cell-ui unlock` to return to automatic selection.
+
+## Removal
+
+Before uninstalling or upgrading the firmware, finish the test, unlock and verify automatic selection and working LTE. A modem lock can outlive the app. Remove only this app and its dedicated feed files.
+
+```sh
+apk del luci-app-mf289f-celllock && rm -f /etc/apk/repositories.d/mf289f-celllock.list /etc/apk/keys/mf289f-celllock.pem
+```
