@@ -24,7 +24,7 @@ For an SDK build, copy this directory to `package/luci-app-mf289f-celllock` in t
 
 ## Release setup
 
-The intended public project is `synistr/luci-app-mf289f-celllock`. The [Pages workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages) expects GitHub Actions as the Pages source. Use the `github-pages` environment for releases. Restrict its deployment rules to trusted version tags and protect tag creation. The workflow is stored locally until the project is published.
+The release workflow targets `synistr/luci-app-mf289f-celllock`. The [Pages workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages) expects GitHub Actions as the Pages source. Use the `github-pages` environment for releases. Restrict its deployment rules to trusted version tags and protect tag creation.
 
 Create a dedicated RSA key once in secure storage outside the checkout. Back it up securely. The following example refuses to replace an existing key.
 
