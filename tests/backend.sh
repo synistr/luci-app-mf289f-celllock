@@ -44,16 +44,30 @@ eq "$(parse_reply "$frame" 07 3400)" c100088820000000
 reject parse_reply "${frame/150800/150700}" 07 3400
 at() { echo '+ZNLOCKBAND: 20880800c1,2000000400380'; }
 eq "$(saved_mask)" c100088820000000
-eq "$(with_b3 c100088820000000)" c500088820000000
-eq "$(with_b3 0100000000000000)" 0500000000000000
-reject with_b3 ffffffffffffffff
-reject with_b3 0000000000000000
-reject non_b3 "$(encode 1200 201)"
-reject non_b3 "$(encode 1949 201)"
-non_b3 "$(encode 1950 201)"
+eq "$(extra_mask c100088820000000:3)" c500088820000000
+eq "$(extra_mask 0100000000000000:3)" 0500000000000000
+reject extra_mask ffffffffffffffff:3
+reject extra_mask 0000000000000000:3
+eq "$(primary_band "$(encode 1200 201)")" 3
+eq "$(primary_band "$(encode 1949 201)")" 3
+reject primary_band "$(encode 1950 201)"
+reject primary_band "$(encode 9920 201)"
+eq "$(primary_band "$(encode 38249 201)")" 38
+for band in 1 3 7 8 20 28 32 38; do
+    original=0100000000000000
+    [[ $band == 1 ]] && original=0400000000000000
+    value=$(extra_mask "$original:$band")
+    has_band "$value" "$band"
+    reject extra_mask "$value:$band"
+done
+eq "$(extra_mask 0100000000000000:28)" 0100000800000000
+eq "$(extra_mask 0100000000000000:38)" 0100000020000000
+reject extra_mask 0100000000000000:2
+reject extra_mask 0100000000000000:08
+reject extra_mask '0100000000000000:1+2'
 # Exercise the real read-before-write guard with a simulated modem.
 (
-    base=c100088820000000 target=01c900220b
+    base=c100088820000000 policy=c100088820000000:3 target=01c900220b
     lock_modem() { :; }
     serving_cell() { echo "$target"; }
     link_up() { :; }
@@ -181,19 +195,19 @@ modem=$(encode 100 290)
 echo "managed 00 $modem 0" > "$journal"
 load_record
 tick
-eq "$base/$kind" -/managed
+eq "$policy/$kind" -/managed
 old_writes=$writes
-act test 100 290 1
+act test 100 290 3
 tick
 eq "$phase/$modem_mask/$nv" trial/$plus/$default
 act confirm
-eq "$kind/$base/$writes" managed/$default/$old_writes
-kind=idle base=- phase=starting
+eq "$kind/$policy/$writes" managed/$default:3/$old_writes
+kind=idle policy=- phase=starting
 load_record
 modem_mask=$default
 tick
 eq "$kind/$modem_mask" managed/$plus
-act test 2850 201 1
+act test 2850 201 3
 eq "$modem_mask" "$default"
 tick
 eq "$modem_mask" "$plus"
@@ -222,21 +236,41 @@ tick
 eq "$kind/$modem_mask/$notice" idle/$default/changed
 echo "PASS  migration, no-reconnect B3, reboot, rollback, unsafe primary, external masks and unlock"
 
+# A different user may have B28 blocked while B3 is part of their base.
+nv=c500088020000000 modem_mask=c500088020000000
+tick
+act test 100 290 28
+tick
+eq "$phase/$modem_mask" trial/c500088820000000
+act confirm
+tick
+act unlock
+eq "$modem_mask/$nv" c500088020000000/c500088020000000
+nv=$default modem_mask=$default
+tick
+act test 9920 100
+eq "$notice/$kind" unsupported_band/idle
+act test 100 290 7
+eq "$notice/$kind" band_failed/idle
+echo "PASS  optional B28 on another profile, unavailable primary, no duplicate bit"
+
 # Test connection loss, including a working interface without a data path.
 tick
-act test 1200 201 1
-eq "$notice/$kind" band_failed/idle
+act test 1200 201 3
+eq "$notice/$kind" band_blocked/idle
+act test 1500 201 0
+eq "$notice/$kind" band_blocked/idle
 net=false
-act test 100 290 1
+act test 100 290 3
 eq "$notice/$kind" no_internet/idle
 net=true
 allow_band=false
-act test 100 290 1
+act test 100 290 3
 tick
 eq "$kind/$modem_mask" idle/$default
 allow_band=true
 tick
-act test 100 290 1
+act test 100 290 3
 net=false
 now=$((now+59))
 tick
@@ -253,7 +287,7 @@ tick
 eq "$kind/$modem" idle/00
 unset camp
 tick
-act test 100 290 1
+act test 100 290 3
 tick
 net=false
 tick
@@ -264,7 +298,7 @@ tick
 modem=$(encode 100 290)
 tick
 old_writes=$writes
-act test 100 290 1
+act test 100 290 3
 tick
 eq "$phase/$modem_mask" trial/$plus
 now=$((now+30))
@@ -273,7 +307,7 @@ eq "$kind/$modem_mask/$modem/$writes" idle/$default/0122016400/$old_writes
 echo "PASS  blocked B3, 60s no internet, 20s no cell, dropped connection, 30s takeover timeout"
 
 tick
-act test 100 290 1
+act test 100 290 3
 tick
 act confirm
 net=false
@@ -295,7 +329,7 @@ tick
 eq "$kind/$modem_mask/$modem/$notice" idle/$default/00/fallback
 net=true
 tick
-act test 100 290 1
+act test 100 290 3
 tick
 act confirm
 net=false awake=false

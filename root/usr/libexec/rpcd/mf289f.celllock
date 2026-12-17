@@ -4,7 +4,7 @@ umask 077
 run=/var/run/mf289f-cell-ui
 
 if [[ $1 == list ]]; then
-    echo '{"status":{},"events":{},"test":{"generation":"","earfcn":0,"pci":0,"b3":0},"unlock":{"generation":""},"confirm":{"generation":""},"restore":{"generation":""}}'
+    echo '{"status":{},"events":{},"test":{"generation":"","earfcn":0,"pci":0,"extraBand":0},"unlock":{"generation":""},"confirm":{"generation":""},"restore":{"generation":""}}'
     exit
 fi
 reject() { printf '{"error":"%s"}\n' "$1"; exit 0; }
@@ -16,7 +16,7 @@ if [[ $2 == events ]]; then
     printf '{"events":['
     if [[ -s $run/events ]]; then
         awk -v t="$now" 't-$1 >= 0 && t-$1 < 86400 && $2 ~ /^[a-z_0-9]+$/ {
-            printf "%s{\"age\":%d,\"code\":\"%s\",\"cell\":%s}", sep, t-$1, $2, $3
+            printf "%s{\"age\":%d,\"code\":\"%s\",\"cell\":%s,\"band\":%d}", sep, t-$1, $2, $3, $4
             sep=","
         }' "$run/events"
     fi
@@ -40,13 +40,13 @@ fi
 payload=$(cat)
 key=$(jsonfilter -s "$payload" -e '@.generation') || reject invalid
 [[ $key == "$generation" ]] || reject stale
-freq=0 pci=0 b3=0
+freq=0 pci=0 extraBand=0
 case "$phase/$2" in
     ready/test)
         freq=$(jsonfilter -s "$payload" -e '@.earfcn') || reject invalid
         pci=$(jsonfilter -s "$payload" -e '@.pci') || reject invalid
-        b3=$(jsonfilter -s "$payload" -e '@.b3' 2>/dev/null) || b3=0
-        [[ $b3 =~ ^[01]$ ]] || reject invalid
+        extraBand=$(jsonfilter -s "$payload" -e '@.extraBand' 2>/dev/null) || extraBand=0
+        [[ $extraBand =~ ^(0|[1-9][0-9]?)$ ]] || reject invalid
         # shellcheck source=../mf289f-celllock/modem.sh
         . /usr/libexec/mf289f-celllock/modem.sh
         valid_cell "$freq" "$pci" || reject invalid ;;
@@ -57,6 +57,6 @@ esac
 exec 8>"$run/submit.lock" || reject busy
 flock -n 8 || reject busy
 [[ ! -e $run/request ]] || reject busy
-printf '%s %s %s %s %s\n' "$2" "$key" "$freq" "$pci" "$b3" > "$run/incoming" || reject busy
+printf '%s %s %s %s %s\n' "$2" "$key" "$freq" "$pci" "$extraBand" > "$run/incoming" || reject busy
 mv -f "$run/incoming" "$run/request" || reject busy
 echo '{"queued":true}'

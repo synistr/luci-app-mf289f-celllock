@@ -74,7 +74,7 @@
 .mf-cell .cl-role, .mf-cell .cl-pair, .mf-cell .cl-foot { font-size: .9em; }
 .mf-cell .cl-fields { display: flex; flex-wrap: wrap; gap: .8rem; align-items: flex-end; margin-top: 1.2rem; }
 .mf-cell .cl-fields label { flex: 1 1 7rem; font-weight: 600; margin: 0; }
-.mf-cell .cl-fields input {
+.mf-cell .cl-fields input, .mf-cell .cl-fields select {
 	display: block;
 	width: 100% !important;
 	min-width: 0;
@@ -83,7 +83,7 @@
 	font-size: 1rem;
 	font-weight: 400;
 }
-.mf-cell .cl-fields button, .mf-cell .cl-fields input { min-height: 2.55rem; margin-bottom: 0; }
+.mf-cell .cl-fields button, .mf-cell .cl-fields input, .mf-cell .cl-fields select { min-height: 2.55rem; margin-bottom: 0; }
 .mf-cell .cl-fields input[aria-invalid=true] { border-color: #c74035; }
 .mf-cell .cl-hint, .mf-cell .cl-actions { margin: 1rem 0 0; }
 .mf-cell .cl-foot { line-height: 1.5; }
@@ -96,16 +96,6 @@
 	.mf-cell .cl-metrics strong { margin: 0; font-size: 1em; }
 	.mf-cell .cl-fields button, .mf-cell .cl-actions button { flex: 1 0 45%; }
 }
-.mf-cell .cl-b3 {
-	display: grid;
-	grid-template-columns: auto 1fr;
-	align-items: center;
-	gap: .2rem .55rem;
-	margin: 1.15rem 0 0;
-	cursor: pointer;
-}
-.mf-cell .cl-b3 input { margin: 0; }
-.mf-cell .cl-b3-note { grid-column: 2; font-size: .92em; opacity: .8; }
 .mf-cell .cl-masks { margin-top: 1rem; font-size: .92em; }
 .mf-cell summary { cursor: pointer; font-weight: 600; }
 .mf-cell .cl-masks > div { display: flex; justify-content: space-between; gap: .5rem; margin-top: .55rem; }

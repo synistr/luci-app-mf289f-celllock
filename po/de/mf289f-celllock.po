@@ -12,12 +12,6 @@ msgstr "Aktive Maske"
 msgid "After the internet check passes, you have 30 seconds to keep the cell. Otherwise the router restores the previous selection automatically."
 msgstr "Sobald der Internettest gelingt, hast du 30 Sekunden zum Bestätigen. Sonst stellt der Router automatisch die vorherige Auswahl wieder her."
 
-msgid "Allow temporary B3"
-msgstr "B3 vorübergehend freigeben"
-
-msgid "Allows a secondary carrier while this cell is locked. Saved bands stay unchanged."
-msgstr "Erlaubt B3 als Zusatzträger bei aktiver Zellsperre. Die gespeicherten Bänder bleiben erhalten."
-
 msgid "Another request is in progress."
 msgstr "Eine andere Anfrage läuft bereits."
 
@@ -36,11 +30,11 @@ msgstr "Automatisch"
 msgid "Automatic release during an outage · 90 s without the selected cell or 180 s without internet."
 msgstr "Automatische Freigabe bei Verbindungsverlust nach 90 s ohne Zielzelle oder 180 s ohne Internet."
 
-msgid "B3 is already in your saved bands."
-msgstr "B3 ist bereits in deiner Bandauswahl aktiv."
+msgid "B%d enabled temporarily"
+msgstr "B%d vorübergehend freigegeben"
 
-msgid "B3 is the selected primary band."
-msgstr "B3 ist als Hauptband ausgewählt."
+msgid "B%d will be allowed temporarily with this cell."
+msgstr "B%d wird für diese Zelle vorübergehend freigegeben."
 
 msgid "Cancel"
 msgstr "Abbrechen"
@@ -75,8 +69,8 @@ msgstr "Innerhalb von %d Sekunden bestätigen"
 msgid "Confirmation timed out. The previous selection was restored."
 msgstr "Die Bestätigungsfrist ist abgelaufen. Die vorherige Auswahl wurde wiederhergestellt."
 
-msgid "Could not verify temporary B3. Check both band masks."
-msgstr "Die vorübergehende B3-Freigabe ließ sich nicht bestätigen. Prüfe beide Bandmasken."
+msgid "Could not verify the temporary band. Check both band masks."
+msgstr "Die vorübergehende Bandfreigabe ließ sich nicht bestätigen. Prüfe beide Bandmasken."
 
 msgid "Event log"
 msgstr "Ereignisprotokoll"
@@ -128,6 +122,9 @@ msgstr "Noch keine Ereignisse."
 
 msgid "No reply from the service. Check the connection and LuCI permissions."
 msgstr "Der Dienst antwortet nicht. Prüfe die Verbindung und die LuCI-Berechtigungen."
+
+msgid "None"
+msgstr "Keines"
 
 msgid "Previous band mask restored"
 msgstr "Vorherige Bandmaske wiederhergestellt"
@@ -191,11 +188,8 @@ msgstr "Status geändert"
 msgid "Target cell unavailable for 90 seconds"
 msgstr "Zielzelle seit 90 Sekunden nicht erreichbar"
 
-msgid "Temporary B3 enabled"
-msgstr "B3 vorübergehend freigegeben"
-
-msgid "Temporary B3 will be tested with this cell."
-msgstr "Der Test gibt B3 für diese Zelle vorübergehend frei."
+msgid "Temporary band"
+msgstr "Temporäres Zusatzband"
 
 msgid "Test lock"
 msgstr "Sperre testen"
@@ -212,17 +206,26 @@ msgstr "Der Dienst für die Zellsperre ist gestoppt. Starte ihn unter System →
 msgid "The existing mf289f-celllock service controls this modem. This page is read-only while that service is running or enabled."
 msgstr "Der bestehende Dienst mf289f-celllock steuert das Modem. Solange er läuft oder für den Systemstart aktiviert ist, kannst du hier nur den Status ansehen."
 
+msgid "The extra band is allowed only while locked. Saved bands stay unchanged."
+msgstr "Das Zusatzband ist nur bei aktiver Sperre freigegeben. Die gespeicherten Bänder bleiben erhalten."
+
 msgid "The modem state changed. Check the current values before trying again."
 msgstr "Der Modemstatus hat sich geändert. Prüfe vor dem nächsten Versuch die aktuellen Werte."
 
 msgid "The modem will return to automatic cell selection."
 msgstr "Das Modem wechselt zur automatischen Zellwahl."
 
+msgid "The saved band mask excludes this primary cell."
+msgstr "Die gespeicherte Bandmaske schließt diese Hauptzelle aus."
+
 msgid "The service released the lock to restore internet access."
 msgstr "Der Dienst hat die Sperre aufgehoben, um den Internetzugang wiederherzustellen."
 
 msgid "The test failed. The previous selection was restored."
 msgstr "Test fehlgeschlagen. Die vorherige Auswahl wurde wiederhergestellt."
+
+msgid "This EARFCN is outside the supported primary bands."
+msgstr "Diese EARFCN liegt außerhalb der unterstützten Hauptbänder."
 
 msgid "This action is unavailable in the current state."
 msgstr "Diese Aktion ist derzeit nicht verfügbar."
@@ -241,6 +244,3 @@ msgstr "Verwende ganze Zahlen. Für EARFCN gilt 0–65535 und für PCI 0–503."
 
 msgid "You have read-only access."
 msgstr "Du hast nur Leserechte."
-
-msgid "ZTE MF289F · Vodafone DE B05 · The network decides which secondary carriers to activate."
-msgstr "ZTE MF289F · Vodafone DE B05 · Das Netz entscheidet, welche Zusatzträger aktiv sind."

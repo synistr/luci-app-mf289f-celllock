@@ -30,16 +30,24 @@ window.E = (tag, attrs, children) => {
 };
 window.state = {
     online:true, phase:'ready', generation:'initial', serving:{earfcn:100, pci:110},
-    savedMask:'00000020880800c1', activeMask:'00000020880800c1', canB3:true,
+    savedMask:'00000020880800c1', activeMask:'00000020880800c5', canExtend:true,
+    bandPlan:[
+        {band:1,low:0,high:599,primary:true,saved:true},
+        {band:3,low:1200,high:1949,primary:true,saved:false},
+        {band:7,low:2750,high:3449,primary:true,saved:true},
+        {band:28,low:9210,high:9659,primary:true,saved:true}
+    ],
+    managed:true, extraBand:3, lock:{earfcn:100, pci:110},
     carriers:[
         {earfcn:100, pci:110, band:1, mhz:20},
         {earfcn:2850, pci:201, band:7, mhz:20},
-        {earfcn:9460, pci:210, band:28, mhz:10}
+        {earfcn:9460, pci:210, band:28, mhz:10},
+        {earfcn:1801, pci:127, band:3, mhz:20}
     ]
 };
 window.events = [
     {age:130, code:'started'}, {age:75, code:'testing', cell:state.serving},
-    {age:32, code:'b3_on', cell:state.serving}, {age:30, code:'connected', cell:state.serving},
+    {age:32, code:'band_on',band:3, cell:state.serving}, {age:30, code:'connected', cell:state.serving},
     {age:4, code:'confirmed', cell:state.serving}
 ];
 window.rpc = {declare: spec => async (...args) => {
@@ -75,8 +83,9 @@ with sync_playwright() as pw:
         page.evaluate(setup)
         page.evaluate("source => document.body.append(new Function(source)().render())", js)
         page.evaluate("refresh()")
+        assert page.locator(".mf-cell > :last-child").evaluate("el => el.matches('.cl-log')")
         page.locator(".cl-band").nth(1).click()
-        page.locator("#cell-b3").check()
+        page.locator("#cell-extra").select_option("3")
         page.locator(".cl-log summary").click()
         page.locator(".cl-events li").first.wait_for()
         assert page.locator(".cl-events li").count() == 5
@@ -87,7 +96,7 @@ with sync_playwright() as pw:
         page.locator(".cl-fields .important").click()
         assert '30' in page.locator("#modal").inner_text()
         page.locator("#modal .important").click()
-        assert page.evaluate("sent") == ["test", "initial", 2850, 201, 1]
+        assert page.evaluate("sent") == ["test", "initial", 2850, 201, 3]
         page.evaluate("""() => {
             state.phase='trial'; state.generation='pending';
             state.target=state.serving=state.lock=state.carriers[1]; return refresh();
@@ -96,10 +105,20 @@ with sync_playwright() as pw:
         assert page.evaluate("sent") == ["confirm", "pending"]
         page.evaluate("""() => {
             state.phase='ready'; state.generation='done'; state.managed=true;
-            state.carriers.push({earfcn:1801,pci:127,band:3,mhz:20}); return refresh();
+            return refresh();
         }""")
         page.locator(".cl-band").nth(3).click()
-        assert page.locator("#cell-b3").is_disabled()
+        assert page.locator("#cell-extra").is_disabled()
+        assert page.locator(".cl-fields .important").is_disabled()
+        page.evaluate("""() => {
+            state.extraBand=0; state.generation='different-profile';
+            state.bandPlan[1].saved=true; state.bandPlan[3].saved=false;
+            return refresh();
+        }""")
+        assert page.locator("#cell-extra").input_value() == "0"
+        assert page.locator("#cell-extra option").all_text_contents()[1:] == ["B28"]
+        page.evaluate("() => { state.bandPlan[3].saved=true; return refresh(); }")
+        assert not page.locator("#cell-extra").is_visible()
         page.evaluate("() => { state.reason='legacy'; state.phase='blocked'; return refresh(); }")
         assert not page.locator(".cl-fields").is_visible()
         assert page.locator(".cl-band").first.is_disabled()
