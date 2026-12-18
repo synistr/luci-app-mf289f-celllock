@@ -48,8 +48,8 @@ msgstr "Automatisches Träger-Aktualisieren ausgelöst"
 msgid "Automatic release during an outage · 90 s without the selected cell or 180 s without internet."
 msgstr "Automatische Freigabe bei Verbindungsverlust nach 90 s ohne Zielzelle oder 180 s ohne Internet."
 
-msgid "Automatically refresh dropped carriers via temporary band (~1 s interruption, max 4×/day)"
-msgstr "Weggefallene Träger automatisch über das Zusatzband neu anfordern (~1 s Unterbrechung, max. 4×/Tag)"
+msgid "Automatically refresh dropped carriers via temporary band (brief interruption, max 4×/day)"
+msgstr "Weggefallene Träger automatisch über das Zusatzband neu anfordern (kurze Unterbrechung, max. 4×/Tag)"
 
 msgid "B%d enabled temporarily"
 msgstr "B%d vorübergehend freigegeben"
@@ -275,11 +275,14 @@ msgstr "Status geändert"
 msgid "Target cell unavailable for 90 seconds"
 msgstr "Zielzelle seit 90 Sekunden nicht erreichbar"
 
+msgid "Stopped stalled LTE setup to restore the previous cell"
+msgstr "Festgefahrenen LTE-Verbindungsaufbau zur Wiederherstellung der vorherigen Zelle abgebrochen"
+
 msgid "Temporary band"
 msgstr "Temporäres Zusatzband"
 
-msgid "Temporary band B%d will be toggled briefly (~1 second interruption, IP address stays unchanged)."
-msgstr "Das temporäre Zusatzband B%d wird kurz aus- und wieder eingeschaltet (~1 Sekunde Unterbrechung, die IP-Adresse bleibt gleich)."
+msgid "The router will briefly toggle temporary band B%d without restarting LTE. Data transfers may pause for a few seconds."
+msgstr "Der Router schaltet das Zusatzband B%d kurz aus und wieder ein, ohne LTE neu zu starten. Die Datenübertragung kann einige Sekunden pausieren."
 
 msgid "Test lock"
 msgstr "Sperre testen"

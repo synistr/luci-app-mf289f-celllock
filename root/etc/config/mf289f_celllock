@@ -1,2 +1,6 @@
 # Leave interface and at_port unset for automatic detection.
 config modem 'modem'
+	# Optional numeric LTE reachability targets (up to four, used for ping and TCP 443).
+	# list probe '1.1.1.1'
+	# list probe '2606:4700:4700::1111'
+	# list probe '9.9.9.9'

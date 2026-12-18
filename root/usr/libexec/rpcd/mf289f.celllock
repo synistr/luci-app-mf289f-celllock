@@ -65,7 +65,12 @@ case "$phase/$2" in
             false) freq=0 ;;
             *) reject invalid ;;
         esac ;;
-    ready/unlock|ready/refresh|trial/confirm|trial/restore|connecting/restore) ;;
+    ready/refresh)
+        case "$(jsonfilter -s "$data" -e '@.refreshMode')" in
+            band|reconnect) ;;
+            *) reject unavailable ;;
+        esac ;;
+    ready/unlock|trial/confirm|trial/restore|connecting/restore) ;;
     *) reject unavailable ;;
 esac
 [[ $2 == restore ]] || (( now - stamp <= 25 )) || reject stale

@@ -19,7 +19,7 @@ define Package/luci-app-mf289f-celllock
   TITLE:=LTE cell selection for ZTE MF289F
   URL:=https://github.com/synistr/luci-app-mf289f-celllock
   PKGARCH:=all
-  DEPENDS:=+luci-base +rpcd +bash +coreutils-timeout +flock +jsonfilter +sms-tool +uqmi
+  DEPENDS:=+luci-base +rpcd +bash +coreutils-timeout +curl +flock +jsonfilter +sms-tool +uqmi
 endef
 
 define Build/Prepare

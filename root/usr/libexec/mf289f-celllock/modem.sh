@@ -72,6 +72,7 @@ nas_raw_on_cid() {
     printf -v h '01%02x000003%s000100%s%02x00%s' \
         "$((12 + ${#value}/2))" "$id" "$msg" "$((${#value}/2))" "$value"
     for ((i=0; i<${#h}; i+=2)); do frame+="\\x${h:i:2}"; done
+    if [[ $msg == af00 || $msg == 3300 ]]; then same_binding || return 1; fi
     same_usb && network_status || return 1
     exec 3<>"$QMI" || return 1
     printf '%b' "$frame" >&3 || { exec 3>&-; return 1; }
@@ -225,19 +226,81 @@ wait_camp() {
     sleep 3
 }
 
+probe_targets=(1.1.1.1 2606:4700:4700::1111 9.9.9.9)
+
+valid_probe_target() {
+    local ip=$1 octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])' group='[0-9a-fA-F]{1,4}'
+    local -a groups=()
+    if [[ $ip != *:* ]]; then
+        [[ $ip =~ ^$octet(\.$octet){3}$ ]]
+    elif [[ $ip == *::* ]]; then
+        [[ $ip =~ ^($group(:$group)*)?::($group(:$group)*)?$ ]] || return 1
+        IFS=' :' read -ra groups <<< "${ip/::/ }"
+        (( ${#groups[@]} < 8 ))
+    else
+        [[ $ip =~ ^$group(:$group){7}$ ]]
+    fi
+}
+
+load_probe_targets() {
+    local raw ip
+    local -a targets=()
+    raw=$(uci -q get mf289f_celllock.modem.probe) || return 0
+    read -ra targets <<< "$raw"
+    (( ${#targets[@]} && ${#targets[@]} <= 4 )) || return 0
+    # Keep DNS, URLs and command options out of the LTE health check.
+    for ip in "${targets[@]}"; do valid_probe_target "$ip" || return 0; done
+    probe_targets=("${targets[@]}")
+}
+
+ping_probe() {
+    ping -I "$l3" -c 1 -W 1 "$1" >/dev/null 2>&1
+}
+
+tcp_probe() {
+    local host=$1 remote
+    [[ $host != *:* ]] || host="[$host]"
+    # A completed TCP connection suffices even if TLS or HTTP then fails.
+    # Force the LTE device, disable proxies and ignore per-user curl settings.
+    remote=$(curl -q --interface "if!$l3" --noproxy '*' --max-time 2 --silent --head \
+        --output /dev/null --write-out '%{remote_ip}' "https://$host/") || :
+    [[ -n $remote ]]
+}
+
+# Bound the cost of a failed round independently of the number of targets.
+# Reap every child before releasing any inherited modem locks.
+probe_round() {
+    local probe=$1 ip pid rc=1
+    local -a jobs=()
+    shift
+    for ip in "$@"; do
+        "$probe" "$ip" &
+        jobs+=("$!")
+    done
+    for pid in "${jobs[@]}"; do
+        if wait "$pid"; then rc=0; fi
+    done
+    return "$rc"
+}
+
 reachable() {
     link_up || return 1
-    ping -I "$l3" -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 ||
-        ping -I "$l3" -c 1 -W 2 9.9.9.9 >/dev/null 2>&1
+    ping_probe "${probe_targets[0]}" ||
+        probe_round ping_probe "${probe_targets[@]:1}" ||
+        probe_round tcp_probe "${probe_targets[@]}"
 }
 
 # One lock order for cell changes, reconnects and non-disruptive band updates.
 # Called in a subshell so descriptors close even on an early return.
-lock_modem() {
+lock_operations() {
     exec 7>/var/lock/mf289f-celllock-op.lock || return 1
     flock -w 3 7 || return 1
     exec 8>/var/lock/lte-reconnect.lock || return 1
-    flock -w 5 8 || return 1
+    flock -w 5 8
+}
+
+lock_modem() {
+    lock_operations || return 1
     exec 9>/var/lock/qmi.lock || return 1
     flock -w 5 9 || return 1
     same_binding && network_status && ! legacy_active && firmware_allowed &&
@@ -245,8 +308,20 @@ lock_modem() {
 }
 
 iface_up() {
-    same_binding && timeout -k 1 10 ifup "$iface" >/dev/null 2>&1
+    same_binding network && timeout -k 1 10 ifup "$iface" >/dev/null 2>&1
 }
+
+# netifd owns QMI while connecting. Only ask netifd to stop a verified,
+# still-pending setup. Do not wait on its QMI lock or talk to the modem.
+cancel_setup() (
+    local up pending dev
+    lock_operations && ! legacy_active && same_binding network || return 1
+    netifd_status "$iface" && [[ $up == false && $pending == true ]] || return 1
+    trap 'iface_up' EXIT
+    timeout -k 1 10 ifdown "$iface" >/dev/null 2>&1 || return 1
+    wait_lte_down && same_binding network || return 1
+    trap - EXIT
+)
 
 # One guarded disconnect path for trials, rollback, unlock and manual refresh.
 # If teardown times out, bring the interface back without touching the radio.
@@ -258,7 +333,9 @@ cycle_lte() (
     if [[ ${3:-} == emergency ]] && reachable; then return 2; fi
     same_binding && network_status || return 1
     trap 'iface_up' EXIT
-    timeout -k 1 10 ifdown "$iface" >/dev/null 2>&1 || return 1
+    if [[ ${3:-} != stopped || $link == true ]]; then
+        timeout -k 1 10 ifdown "$iface" >/dev/null 2>&1 || return 1
+    fi
     wait_lte_down && same_binding || return 1
     trap 'radio 1; wait_camp; iface_up' EXIT
     radio 4 && sleep 2 || return 1

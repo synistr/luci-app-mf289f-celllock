@@ -18,12 +18,15 @@ ubus() {
     fi
 }
 ping() { [[ $1 == -I && $2 == rmnet4 && ! -e /tmp/down ]]; }
+curl() { return 1; }
 timeout() {
     [[ $5 == mobile_WAN ]] || return 1
     echo "$4 $5" >> /tmp/cycles
     case "$4" in
-        ifdown) touch /tmp/ifdown ;;
-        ifup) rm -f /tmp/ifdown ;;
+        ifdown) touch /tmp/ifdown; rm -f /tmp/pending ;;
+        ifup)
+            rm -f /tmp/ifdown
+            if [[ -e /tmp/hang ]]; then mv /tmp/hang /tmp/pending; fi ;;
         *) return 1 ;;
     esac
 }

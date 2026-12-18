@@ -10,13 +10,14 @@ here=$(dirname "${BASH_SOURCE[0]}")
 run=/var/run/mf289f-cell-ui
 journal=/etc/mf289f-cell-ui.state
 kind=idle before=00 target=00 prior=0 policy=- previous_policy=-
+trial_iface='' trial_device='' setup_timeout=0
 phase=starting notice='' reason='' current='' serving='' carriers_json='' configured_carriers_json='' online=false
-active='' saved='' link=false responsive=false band_error=false pending_lte=false
+active='' saved='' link=false responsive=false band_error=false pending_lte=false offered_refresh=''
 firmware='' allowed_fw='' allowed_usb='' auto_refresh=0
 deadline=0 lost=0 nocamp=0 generation='' last_key='' next=0 stop=0 demand=0
 last_notice='' notice_until=0 last_reason='' retried=false retry_at=0 failures=0
 # Idle-ping & carrier-drop tracking (RAM only, zero runtime flash writes).
-last_rx='' last_ping=0
+last_rx='' last_ping=0 rx_flow=false band_unhealthy_since=0
 peak_carriers=0 peak_mhz=0 peak_bands='' dropped_bands=''
 ca_degraded_since=0 ca_drop_logged=false ca_rx_start=''
 ca_attempts=0 ca_day_start=0 ca_day_count=0 ca_session_cell=''
@@ -48,26 +49,33 @@ event() {
 # Remember an untested revision and optional auto-refresh across service restarts
 # only while responsible for a lock or rollback. Backwards-compatible with v0.2.0/v0.2.1.
 save_record() {
-    local mode=$1 old=$2 new=$3 owner=$4 mask=${5:--} previous=${6:--} opts=''
+    local mode=$1 old=$2 new=$3 owner=$4 mask=${5:--} previous=${6:--} opts='' ar=$auto_refresh setup=''
     if [[ $mode == idle ]]; then
         rm -f "$journal" || return 1
-        auto_refresh=0 owner_usb=''
+        ar=0 owner_usb=''
     else
-        [[ $mask != - ]] || auto_refresh=0
+        # During a trial the opt-in still belongs to the confirmed policy.
+        # Drop it only when a lock without a temporary band is committed.
+        [[ $mask != - || ( $mode == trial && $previous != - ) ]] || ar=0
         if [[ -n $usb_id ]]; then opts+=" usb=$usb_id"; fi
+        if [[ $mode == trial && $old != "$new" ]]; then
+            if [[ $kind == trial ]]; then setup=$trial_iface; else setup=$iface; fi
+            [[ -z $setup ]] || opts+=" setup=$setup"
+        fi
         if [[ $firmware != "$FW" ]] && firmware_allowed; then opts+=" fw=$firmware"; fi
-        if (( auto_refresh == 1 )) && [[ $mask != - ]]; then opts+=" ar=1"; fi
+        if (( ar == 1 )); then opts+=" ar=1"; fi
         printf '%s %s %s %s %s %s%s\n' "$mode" "$old" "$new" "$owner" "$mask" "$previous" "$opts" > "$journal.new" &&
             mv -f "$journal.new" "$journal" || return 1
         owner_usb=$usb_id
     fi
     sync
-    kind=$mode before=$old target=$new prior=$owner policy=$mask previous_policy=$previous
+    trial_iface=$setup
+    kind=$mode before=$old target=$new prior=$owner policy=$mask previous_policy=$previous auto_refresh=$ar
 }
 
 load_record() {
     [[ -e $journal ]] || return 0
-    local mode old new owner mask previous rest tok grant='' port='' ar=0 seen_fw=0 seen_ar=0
+    local mode old new owner mask previous rest tok grant='' port='' setup='' ar=0 seen_fw=0 seen_ar=0
     read -r mode old new owner mask previous rest < "$journal" &&
         [[ $mode =~ ^(trial|managed|clear)$ && $owner =~ ^[01]$ ]] &&
         valid_list "$old" && valid_list "$new" && [[ $new != 00 ]] || return 1
@@ -85,17 +93,22 @@ load_record() {
             usb=*)
                 [[ -z $port && ${tok#usb=} =~ ^[0-9]+-[0-9.]+:19d2:[0-9a-f]{4}$ ]] || return 1
                 port=${tok#usb=} ;;
+            setup=*)
+                [[ $mode == trial && $old != "$new" && -z $setup ]] && valid_iface "${tok#setup=}" || return 1
+                setup=${tok#setup=} ;;
             fw=*)
                 (( seen_fw == 0 )) && valid_firmware "${tok#fw=}" || return 1
                 grant=${tok#fw=}
                 seen_fw=1 ;;
             ar=1)
-                (( seen_ar == 0 )) && [[ $mask != - ]] || return 1
+                (( seen_ar == 0 )) && [[ $mask != - || ( $mode == trial && $previous != - ) ]] || return 1
                 ar=1
                 seen_ar=1 ;;
             *) return 1 ;;
         esac
     done
+    [[ -z $setup || -n $port ]] || return 1
+    trial_iface=$setup trial_device='' setup_timeout=0
     allowed_fw=$grant allowed_usb=$port owner_usb=$port
     auto_refresh=$ar
     kind=$mode before=$old target=$new prior=$owner policy=$mask previous_policy=$previous
@@ -209,9 +222,22 @@ update_ca_track() {
     fi
 }
 
+# The generation in the confirmation dialog authorizes exactly this operation.
+# An unreadable or inactive temporary mask never offers a full disconnect.
+refresh_mode() {
+    [[ $phase == ready && -z $reason && $online == true && -n $current && $current != 00 ]] || return 0
+    if [[ $policy == - ]]; then
+        echo reconnect
+    elif [[ $kind == managed && $current == "$target" && $serving == "$target" &&
+            $saved == "${policy%:*}" && $active == "$(extra_mask "$policy")" ]]; then
+        echo band
+    fi
+}
+
 publish() {
     local key="$phase/$kind/$current/$reason/$policy/$firmware/$auto_refresh" managed=false extra=0 available=false ar_json=false
-    key+="/$(binding)/$preferred_iface/$preferred_tty/${interfaces[*]}/${ports[*]}"
+    offered_refresh=$(refresh_mode)
+    key+="/$(binding)/$preferred_iface/$preferred_tty/${interfaces[*]}/${ports[*]}/$offered_refresh"
     clock
     if [[ $last_reason != "$reason" ]]; then
         if [[ -n $reason ]]; then event "$reason"; else event resumed; fi
@@ -236,7 +262,7 @@ publish() {
         printf '{"phase":"%s","generation":"%s","reason":"%s","notice":"%s","online":%s,"managed":%s,' \
             "$phase" "$generation" "$reason" "$notice" "$online" "$managed"
         device_json
-        printf '"firmware":"%s",' "$firmware"
+        printf '"firmware":"%s","refreshMode":"%s",' "$firmware" "$offered_refresh"
         printf '"lock":%s,"serving":%s,"target":%s,"previous":%s,"carriers":[%s],' \
             "$(cell_json "$current")" "$(cell_json "$serving")" "$(cell_json "$target")" \
             "$(cell_json "$before")" "$carriers_json"
@@ -253,20 +279,30 @@ read_nas_pair() (
 )
 
 snapshot() {
-    local response ca_raw pair prev_online=$online cur_rx previous_device previous_port=$TTY
+    local response ca_raw pair prev_online=$online cur_rx previous_device previous_port=$TTY previous_l3=$l3
     previous_device=$(binding '')
-    reason='' firmware='' serving='' carriers_json='' configured_carriers_json='' online=false responsive=false link=false pending_lte=false
-    if ! discover; then current='' active='' saved=''; return 1; fi
+    reason='' firmware='' serving='' carriers_json='' configured_carriers_json='' online=false responsive=false link=false pending_lte=false rx_flow=false
+    if ! discover; then current='' active='' saved='' setup_timeout=0; return 1; fi
     if [[ $(binding '') != "$previous_device" ]]; then
-        current='' active='' saved='' last_rx='' last_ping=0 previous_port=''
+        current='' active='' saved='' last_rx='' last_ping=0 previous_port='' band_unhealthy_since=0
         reset_ca_track
     fi
     # This applies to cold starts too. Do not monitor a lock or use NAS while
     # netifd is negotiating or we cannot verify the data path.
     if ! network_status; then
-        if [[ $pending_lte != true ]]; then current='' active='' saved=''; fi
+        if [[ $pending_lte != true ]]; then
+            current='' active='' saved='' setup_timeout=0
+        elif [[ $kind == trial && -n $trial_iface && $iface == "$trial_iface" && $usb_id == "$owner_usb" ]]; then
+            # A restarted worker must observe a full setup interval before
+            # intervening. Older journals carry no permission to stop setup.
+            [[ -n $trial_device ]] || trial_device=$(binding '')
+            (( setup_timeout > 0 )) || setup_timeout=$((now + 75))
+        else
+            setup_timeout=0
+        fi
         return 1
     fi
+    setup_timeout=0
     current='' active='' saved=''
     identify "$previous_port" || return 1
     response=$(at 'AT+ZCELLINFO?') || :
@@ -285,9 +321,13 @@ snapshot() {
     if legacy_active; then reason=legacy; return 1; fi
     firmware_allowed || { reason=untested; return 1; }
     if [[ $link == true ]]; then
+        if [[ $l3 != "$previous_l3" ]]; then last_rx='' last_ping=0; fi
         cur_rx=$(rx_bytes 2>/dev/null || echo '')
+        if [[ $cur_rx =~ ^[0-9]+$ && $last_rx =~ ^[0-9]+$ ]] && (( cur_rx - last_rx >= 65536 )); then
+            rx_flow=true
+        fi
         # Avoid waking RRC_IDLE with unnecessary pings when real LTE traffic already flows.
-        if [[ $prev_online == true && $kind == managed && $phase == ready && $lost == 0 ]] &&
+        if [[ ${1:-} != live && $prev_online == true && $kind == managed && $phase == ready && $lost == 0 ]] &&
            (( now > demand && last_ping > 0 && now - last_ping >= 0 && now - last_ping < 90 )) &&
            [[ $cur_rx =~ ^[0-9]+$ && $last_rx =~ ^[0-9]+$ &&
               $cur_rx -ge $last_rx && $((cur_rx - last_rx)) -ge 4096 ]]; then
@@ -296,7 +336,9 @@ snapshot() {
             online=true
             last_ping=$now
         fi
-        [[ $cur_rx =~ ^[0-9]+$ ]] && last_rx=$cur_rx
+        last_rx=$cur_rx
+    else
+        last_rx=''
     fi
     return 0
 }
@@ -313,16 +355,37 @@ resume_lte() (
 )
 
 reset_health() {
-    lost=0 nocamp=0 retried=false failures=0 band_error=false retry_at=0
+    lost=0 nocamp=0 retried=false failures=0 band_error=false retry_at=0 band_unhealthy_since=0
+}
+
+recover() {
+    phase=restoring deadline=0
+    publish
+    if snapshot; then
+        restore_selection "${1:-}"
+        return
+    fi
+    phase=recovery
+    [[ $kind == trial && $reason == network_pending && -n $trial_iface && $iface == "$trial_iface" &&
+        $usb_id == "$owner_usb" && $trial_device == "$(binding '')" ]] || return 0
+    (( setup_timeout > 0 && now >= setup_timeout )) || return 0
+    setup_timeout=$((now + 75))
+    cancel_setup || return 0
+    event setup_stopped
+    if snapshot && [[ $(binding '') == "$trial_device" && $link == false ]]; then
+        restore_selection stopped
+    fi
+    # A failed identification, conflicting lock or failed rollback must not
+    # strand an interface we just took down. Never resume another binding.
+    if [[ $phase == recovery && $(binding '') == "$trial_device" ]] && network_status && [[ $link == false ]]; then
+        iface_up || :
+    fi
 }
 
 # A trial of the existing cell changes only supervision and the temporary band.
 # Restore its old policy without cycling the LTE interface.
-recover() {
+restore_selection() {
     local dest=$before mode=$kind rc=0 old_target=$target
-    phase=restoring deadline=0
-    publish
-    if ! snapshot; then phase=recovery; return; fi
     if ! release_band; then phase=recovery reason=restore_failed; return; fi
     if [[ $current == "$dest" ]]; then
         if [[ $current != "$target" ]] && ! resume_lte; then phase=recovery reason=restore_failed; return; fi
@@ -380,6 +443,7 @@ start_trial() {
     fi
     release_band || { notice=band_failed; return; }
     save_record trial "$current" "$proposed" "$own" "$mask" "$policy" || { notice=storage; return; }
+    trial_device=$(binding '')
     phase=applying
     reset_health
     reset_ca_track
@@ -392,14 +456,17 @@ start_trial() {
     fi
     clock
     phase=connecting deadline=$((now + 75)) online=false current=$target serving='' carriers_json=''
+    setup_timeout=$deadline
 }
 
 do_refresh() {
-    local auto=${1:-0}
+    local mode=$1 auto=${2:-0}
     [[ $online == true && -n $current && $current != 00 ]] || { (( auto )) || notice=no_internet; return 1; }
+    [[ -n $mode && $mode == "$(refresh_mode)" ]] || { (( auto )) || notice=stale; return 1; }
+    [[ $mode == band || ( $mode == reconnect && $auto == 0 ) ]] || return 1
     phase=refreshing
     publish
-    if [[ $kind == managed && $policy != - && $saved == "${policy%:*}" && $active == "$(extra_mask "$policy")" ]]; then
+    if [[ $mode == band ]]; then
         if refresh_band; then
             clock
             if (( auto )); then
@@ -420,8 +487,6 @@ do_refresh() {
         (( auto )) || notice=band_failed
         return 1
     fi
-    # Fallback full reconnect is manual only — never triggered automatically.
-    (( auto == 0 )) || { phase=ready; return 1; }
     event ca_reconnect "$current"
     if reconnect_lte "$current"; then
         clock
@@ -448,7 +513,7 @@ evaluate_trial() {
     elif [[ -z $reason && $current != "$target" ]]; then
         notice=failed
         recover
-    elif [[ $policy != - && -z $reason && $serving != "$target" && $active == "$(extra_mask "$policy")" ]]; then
+    elif [[ $policy != - && -z $reason && -n $serving && $serving != "$target" && $active == "$(extra_mask "$policy")" ]]; then
         notice=failed
         recover
     elif [[ $phase == connecting ]]; then
@@ -477,7 +542,7 @@ evaluate_trial() {
 
 maybe_auto_refresh() {
     (( auto_refresh == 1 )) || return 0
-    [[ $kind == managed && $policy != - && $online == true && $serving == "$target" ]] || return 0
+    [[ -n $configured_carriers_json && $(refresh_mode) == band ]] || return 0
     (( peak_carriers >= 2 && ca_degraded_since > 0 )) || return 0
     if (( ca_day_start == 0 || now - ca_day_start >= 86400 )); then
         ca_day_start=$now
@@ -490,13 +555,9 @@ maybe_auto_refresh() {
     ca_traffic_ok || return 0
     ca_day_count=$((ca_day_count + 1))
     ca_attempts=$((ca_attempts + 1))
-    if do_refresh 1; then
-        ca_degraded_since=$now
-        ca_rx_start=$(rx_bytes 2>/dev/null || echo '')
-    else
-        ca_degraded_since=$now
-        ca_rx_start=$(rx_bytes 2>/dev/null || echo '')
-    fi
+    do_refresh band 1 || :
+    ca_degraded_since=$now
+    ca_rx_start=$(rx_bytes 2>/dev/null || echo '')
 }
 
 monitor_lock() {
@@ -508,6 +569,12 @@ monitor_lock() {
         reset_health
         reset_ca_track
         notice=changed
+        return
+    fi
+    # A substantial RX increase on the target cell defers destructive recovery.
+    # It never authorizes a trial, a confirmation or a new band write.
+    if [[ $online != true && $serving == "$target" && $rx_flow == true ]]; then
+        lost=0 nocamp=0 band_unhealthy_since=0
         return
     fi
     if reconcile_band; then
@@ -549,7 +616,7 @@ evaluate() {
     clock
     if [[ $kind == trial ]]; then evaluate_trial; return; fi
     if [[ $kind == clear ]]; then recover; return; fi
-    if [[ -n $reason ]]; then phase=blocked; lost=0 nocamp=0; return; fi
+    if [[ -n $reason ]]; then phase=blocked; lost=0 nocamp=0 band_unhealthy_since=0; return; fi
     phase=ready
     if (( retry_at > 0 )); then
         if [[ $online == true ]]; then
@@ -573,7 +640,7 @@ process_request() {
     previous_device=$(binding)
     read -r op key freq pci band extra < "$run/request" || return
     [[ $key == "$generation" && ${band:-0} =~ ^(0|[1-9][0-9]?)$ && -z $extra ]] || { notice=stale; return; }
-    snapshot || :
+    snapshot live || :
     clock
     if [[ $op == restore && $kind == trial ]]; then notice=restored; recover; return; fi
     if [[ $previous_device != "$(binding)" ]]; then notice=stale; return; fi
@@ -607,7 +674,7 @@ process_request() {
             clear_lock ;;
         ready/refresh)
             [[ $current != 00 ]] || { notice=unavailable; return; }
-            do_refresh 0 || : ;;
+            do_refresh "$offered_refresh" || : ;;
         ready/autorefresh)
             [[ $kind == managed && $policy != - && ( $freq == 0 || $freq == 1 ) ]] || { notice=unavailable; return; }
             local prev_ar=$auto_refresh
@@ -651,6 +718,7 @@ main() {
         return
     fi
     local interval prune
+    load_probe_targets
     demand=0
     event started
     prune=$((now + 60))

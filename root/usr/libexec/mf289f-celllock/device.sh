@@ -157,9 +157,13 @@ binding() { printf '%s' "$iface/$usb_id/$instance/$QMI/$netdev/${1-$TTY}"; }
 
 same_binding() (
     local expected port=$TTY
-    expected=$(binding)
-    discover && [[ -n $port && " ${ports[*]} " == *" $port "* && ( -z $preferred_tty || $port == "$preferred_tty" ) ]] || return 1
-    [[ $(binding "$port") == "$expected" ]]
+    # Stopping a stuck netifd setup must not require opening an AT port.
+    if [[ ${1:-} == network ]]; then port=''; else [[ -n $port ]] || return 1; fi
+    expected=$(binding "$port")
+    discover && [[ $(binding "$port") == "$expected" ]] || return 1
+    [[ -z $port || ( " ${ports[*]} " == *" $port "* && ( -z $preferred_tty || $port == "$preferred_tty" ) ) ]] || return 1
+    # Check the freshly discovered list here, before this subshell exits.
+    peers_idle
 )
 
 # Read into the caller's local up, pending and dev variables. A missing or
@@ -173,15 +177,20 @@ netifd_status() {
     [[ $proto == qmi && $up =~ ^(true|false)$ && $pending =~ ^(true|false)$ ]]
 }
 
-# Verify the selected connection and any other profile on the same modem.
-# An L3 child (e.g. QMAP) must be stacked on the chosen USB function.
-network_status() {
+peers_idle() {
     local peer up pending dev
-    link=false pending_lte=false l3=''
     for peer in "${peers[@]}"; do
         netifd_status "$peer" && [[ $up == false && $pending == false ]] ||
             { reason=shared_modem; return 1; }
     done
+}
+
+# Verify the selected connection and any other profile on the same modem.
+# An L3 child (e.g. QMAP) must be stacked on the chosen USB function.
+network_status() {
+    local up pending dev
+    link=false pending_lte=false l3=''
+    peers_idle || return 1
     netifd_status "$iface" || { reason=network_unavailable; return 1; }
     pending_lte=$pending
     [[ $pending == false ]] || { reason=network_pending; return 1; }

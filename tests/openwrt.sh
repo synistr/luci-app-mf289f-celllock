@@ -61,11 +61,29 @@ sleep 1
 cp /deps/repos /etc/apk/repositories.d/distfeeds.list
 echo zte,mf289f > /tmp/sysinfo/board_name
 touch /etc/config/network
-uhttpd -h /dist/feed -p 127.0.0.1:8123
+uhttpd -h /dist/feed -p 127.0.0.1:8123 -p 127.0.0.1:443
 sleep 1
 sed -n '/^(f=/p' /dist/release.md >/tmp/install
 test -s /tmp/install
 sh /tmp/install
+# Check real OpenWrt ping and curl binding in the isolated network namespace.
+# Port 443 speaks plain HTTP here. A TCP connection must suffice without TLS.
+bash -eu -c '
+    . /usr/libexec/mf289f-celllock/modem.sh
+    uci add_list mf289f_celllock.modem.probe=192.0.2.1
+    uci add_list mf289f_celllock.modem.probe=2001:db8::1
+    load_probe_targets
+    [[ "${probe_targets[*]}" == "192.0.2.1 2001:db8::1" ]]
+    uci revert mf289f_celllock
+    l3=lo
+    ping_probe 127.0.0.1
+    if grep -q " lo$" /proc/net/if_inet6 2>/dev/null; then ping_probe ::1; fi
+    tcp_probe 127.0.0.1
+    if tcp_probe 127.0.0.2; then exit 1; fi
+    l3=missing_iface
+    if tcp_probe 127.0.0.1; then exit 1; fi
+    echo "PASS  real OpenWrt probes bound to a single interface"
+'
 sleep 2
 test "$(mf289f-cell-ui status | jsonfilter -e '@.state.reason')" = no_qmi
 cli=mf289f-cell-ui
@@ -142,11 +160,25 @@ check activeMask 00000020880800c5
 check savedMask 00000020880800c1
 "$cli" confirm
 check managed true
+check refreshMode band
 "$cli" auto-refresh on
 check autoRefresh true
 "$cli" refresh
 check notice refreshed
 check activeMask 00000020880800c5
+mv /tmp/simmask /tmp/hidden-mask
+check refreshMode ""
+if "$cli" refresh; then exit 1; fi
+mv /tmp/hidden-mask /tmp/simmask
+check refreshMode band
+"$cli" test 100 110
+check phase trial
+check autoRefresh false
+"$cli" restore
+check managed true
+check autoRefresh true
+check activeMask 00000020880800c5
+test "$(wc -l < /tmp/cycles)" -eq 2
 "$cli" auto-refresh off
 check autoRefresh false
 "$service" stop
@@ -179,6 +211,17 @@ check notice expired
 check phase ready
 test "$(cat /tmp/simcell)" = 00
 test "$(cat /tmp/simmask)" = c100088820000000
+touch /tmp/hang
+"$cli" test 100 110
+check reason network_pending
+check phase connecting
+sleep 74
+check notice failed
+check phase ready
+check online true
+test "$(cat /tmp/simcell)" = 00
+test ! -e /tmp/pending
+"$cli" events | grep -q setup_stopped
 test "$(uci show network)" = "$network_before"
 test ! -e /tmp/unsafe_read
 "$cli" events | jsonfilter -e '@.events[*].code'
