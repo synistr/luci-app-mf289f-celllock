@@ -103,24 +103,39 @@ reject extra_mask '0100000000000000:1+2'
 echo "PASS  saved and active band masks, B3 guard and readback"
 
 # Simulated hardware. Keep the actual journal and decision logic.
-now=1000 modem=00 linked=true fail=0 writes=0 valid=1 legacy=1
+now=1000 modem=00 linked=true pending_flag=false fail=0 writes=0 reconnects=0 valid=1 legacy=1
+refresh_pause=0 sim_ca='' sim_rx='' ping_count=0
 clock() { :; }
 sync() { :; }
 compatible() { (( valid )); }
 legacy_active() { (( legacy )); }
+lte_pending() { [[ $pending_flag == true ]]; }
 link_up() { [[ $linked == true ]]; }
+rx_bytes() { [[ -n $sim_rx ]] && echo "$sim_rx" || return 1; }
 default=c100088820000000 plus=c500088820000000
 nv=$default modem_mask=$default net=true awake=true allow_band=true mwrite=0 switches=0
-reachable() { [[ $net == true ]]; }
+reachable() { ping_count=$((ping_count+1)); [[ $net == true ]]; }
 sim_fw=$FW
 at() {
     if [[ $1 == 'AT+CGMR' ]]; then echo "$sim_fw"
+    elif [[ $1 == 'AT+ZCAINFO?' && -n $sim_ca ]]; then echo "$sim_ca"
     elif [[ $awake == true ]]; then echo OK; fi
 }
 serving_cell() { [[ $awake == true ]] && echo "${camp-$modem}"; }
 saved_mask() { echo "$nv"; }
 read_nas() { if [[ $1 == d700 ]]; then echo "$modem"; else echo "$modem_mask"; fi; }
+read_nas_pair() {
+    local cl mask
+    cl=$(read_nas d700) || return 1
+    mask=$(read_nas 3400) || mask=''
+    printf '%s %s\n' "$cl" "$mask"
+}
 resume_lte() { switches=$((switches+1)); }
+reconnect_lte() {
+    eq "$modem" "$1"
+    reconnects=$((reconnects+1))
+    (( fail == 0 ))
+}
 write_mask() {
     eq "$modem_mask" "$1"
     [[ $allow_band == true ]] || return 1
@@ -362,7 +377,7 @@ allow_band=true
 tick
 act test 100 290 3
 net=false
-now=$((now+59))
+now=$((now+74))
 tick
 eq "$phase" connecting
 now=$((now+1))
@@ -372,7 +387,12 @@ net=true
 tick
 act test 100 290
 camp=''
-now=$((now+20))
+pending_flag=true
+now=$((now+45))
+tick
+# Must NOT abort while netifd/qmi.sh is still negotiating LTE (pending=true).
+eq "$phase/$kind" connecting/trial
+pending_flag=false
 tick
 eq "$kind/$modem" idle/00
 unset camp
@@ -394,7 +414,7 @@ eq "$phase/$modem_mask" trial/$plus
 now=$((now+30))
 tick
 eq "$kind/$modem_mask/$modem/$writes" idle/$default/0122016400/$old_writes
-echo "PASS  blocked B3, 60s no internet, 20s no cell, dropped connection, 30s takeover timeout"
+echo "PASS  blocked B3, 75s no internet, pending QMI grace, 45s no cell, dropped connection, 30s takeover"
 
 tick
 act test 100 290 3
@@ -461,3 +481,128 @@ eq "$phase/$reason/$modem" recovery/conflict/01d200f424
 echo "bad journal" > "$journal"
 reject load_record
 echo "PASS  failed write, failed recovery, conflicting external lock, damaged journal"
+
+# v0.2.2: pending_lte skips raw QMI reads, idle rx_bytes skips pings, carrier drop tracking,
+# manual fast/fallback refresh, and opt-in auto-refresh with backoff and daily cap.
+(
+    rm -f "$journal"
+    kind=idle before=00 target=00 prior=0 policy=- previous_policy=- auto_refresh=0
+    phase=ready notice='' reason='' modem=00 nv=$default modem_mask=$default
+    net=true linked=true pending_flag=false awake=true fail=0 writes=0 mwrite=0 reconnects=0
+    reset_health; reset_ca_track
+    sim_ca='+ZCAINFO: 290, 1, 49403, 100, 20.0; 204, 2, 7, 2850, 20.0; 98, 2, 3, 1801, 20.0; 431, 2, 28, 9460, 10.0;'
+    sim_rx=1000000
+    tick
+    act test 100 290 3
+    tick
+    act confirm
+    tick
+    eq "$kind/$peak_carriers/$peak_bands/$dropped_bands" "managed/4/1,3,7,28/"
+
+    # Verify lte_pending skips raw QMI reads while keeping verified current/active state.
+    : > "$run/nas_reads"
+    read_nas_pair() { echo 1 >> "$run/nas_reads"; printf '%s %s\n' "$modem" "$modem_mask"; }
+    pending_flag=true
+    tick
+    eq "$(wc -l < "$run/nas_reads")/$current/$active" "0/0122016400/$plus"
+    pending_flag=false
+    tick
+    eq "$(wc -l < "$run/nas_reads")" 1
+
+    # Verify idle rx_bytes growth skips redundant ICMP pings when UI demand is inactive.
+    demand=0
+    last_ping=$now
+    ping_count=0
+    sim_rx=1010000
+    now=$((now+30))
+    tick
+    eq "$ping_count/$online" "0/true"
+    # When UI demand IS active, always do a live ping.
+    demand=$((now+20))
+    sim_rx=1020000
+    tick
+    eq "$ping_count/$online" "1/true"
+    demand=0
+
+    # Idle SCells in state=1 (configured, deactivated) must NOT count as a carrier drop.
+    sim_ca='+ZCAINFO: 290, 1, 49403, 100, 20.0; 204, 1, 7, 2850, 20.0; 98, 1, 3, 1801, 20.0; 431, 1, 28, 9460, 10.0;'
+    tick
+    eq "$dropped_bands/$ca_degraded_since/$peak_carriers" "/0/4"
+
+    # Carrier B7 actually deconfigured (DECONF slot with state=0/width 255) -> dropped_bands=7; ca_drop event after 60s.
+    sim_ca='+ZCAINFO: 290, 1, 49403, 100, 20.0; 65535, 0, 7, 2850, 255.0; 98, 2, 3, 1801, 20.0; 431, 2, 28, 9460, 10.0;'
+    tick
+    eq "$dropped_bands/$ca_drop_logged" "7/false"
+    now=$((now+60))
+    tick
+    eq "$dropped_bands/$ca_drop_logged" "7/true"
+    grep -q ' ca_drop ' "$run/events"
+
+    # Manual fast refresh via temporary band (0x0033 toggle plus -> base -> plus).
+    old_mw=$mwrite old_rc=$reconnects
+    act refresh
+    eq "$notice/$reconnects" "refreshed/$old_rc"
+    eq "$((mwrite - old_mw))" 2
+    eq "$modem_mask" "$plus"
+    grep -q ' ca_refresh ' "$run/events"
+
+    # Opt-in auto-refresh persists in journal (ar=1) and survives reload.
+    act autorefresh 1
+    eq "$auto_refresh/$notice" "1/auto_refresh_on"
+    grep -q ' ar=1' "$journal"
+    auto_refresh=0 kind=idle
+    load_record
+    eq "$auto_refresh/$kind" "1/managed"
+
+    # Auto-refresh waits for backoff (900s) AND active download (>= 2 MiB).
+    tick
+    now=$((now+900))
+    sim_rx=1500000   # only ~0.5 MiB -> must NOT trigger
+    old_mw=$mwrite
+    tick
+    eq "$((mwrite - old_mw))" 0
+    sim_rx=4000000   # > 2 MiB -> triggers 1st auto-refresh
+    tick
+    eq "$((mwrite - old_mw))" 2
+    eq "$ca_attempts/$ca_day_count" "1/1"
+    grep -q ' ca_auto_refresh ' "$run/events"
+
+    # Backoff escalated to 3600s -> must NOT trigger at +900s.
+    now=$((now+900))
+    sim_rx=8000000
+    old_mw=$mwrite
+    tick
+    eq "$((mwrite - old_mw))" 0
+    # Triggers at +3600s total.
+    now=$((now+2700))
+    sim_rx=12000000
+    tick
+    eq "$((mwrite - old_mw))" 2
+    eq "$ca_attempts/$ca_day_count" "2/2"
+
+    # Carriers return -> resets backoff and logs ca_restored.
+    sim_ca='+ZCAINFO: 290, 1, 49403, 100, 20.0; 204, 2, 7, 2850, 20.0; 98, 2, 3, 1801, 20.0; 431, 2, 28, 9460, 10.0;'
+    tick
+    eq "$dropped_bands/$ca_attempts/$ca_degraded_since" "/0/0"
+    grep -q ' ca_restored ' "$run/events"
+
+    # Without temporary band: auto-refresh rejected, manual refresh uses fallback reconnect_lte.
+    act unlock
+    tick
+    act test 100 290 0
+    tick
+    act confirm
+    tick
+    act autorefresh 1
+    eq "$auto_refresh/$notice" "0/unavailable"
+    old_rc=$reconnects
+    act refresh
+    eq "$notice/$((reconnects - old_rc))" "refreshed/1"
+    grep -q ' ca_reconnect ' "$run/events"
+
+    # Invalid journal ar=1 without extra band must be rejected.
+    echo "managed 00 0122016400 0 - - ar=1" > "$journal"
+    reject load_record
+    rm -f "$journal"
+)
+echo "PASS  v0.2.2 pending-QMI guard, idle rx check, CA drop tracking, fast/fallback refresh, auto-refresh backoff"

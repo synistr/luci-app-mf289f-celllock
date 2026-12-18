@@ -9,11 +9,17 @@ here=$(dirname "${BASH_SOURCE[0]}")
 run=/var/run/mf289f-cell-ui
 journal=/etc/mf289f-cell-ui.state
 kind=idle before=00 target=00 prior=0 policy=- previous_policy=-
-phase=starting notice='' reason='' current='' serving='' carriers_json='' online=false
-active='' saved='' link=false responsive=false band_error=false
-firmware='' allowed_fw=''
-deadline=0 lost=0 nocamp=0 generation='' last_key='' next=0 stop=0
+phase=starting notice='' reason='' current='' serving='' carriers_json='' configured_carriers_json='' online=false
+active='' saved='' link=false responsive=false band_error=false pending_lte=false
+firmware='' allowed_fw='' auto_refresh=0
+deadline=0 lost=0 nocamp=0 generation='' last_key='' next=0 stop=0 demand=0
 last_notice='' notice_until=0 last_reason='' retried=false retry_at=0 failures=0
+# Idle-ping & carrier-drop tracking (RAM only, zero runtime flash writes).
+last_rx='' last_ping=0
+peak_carriers=0 peak_mhz=0 peak_bands='' dropped_bands=''
+ca_degraded_since=0 ca_drop_logged=false ca_rx_start=''
+ca_attempts=0 ca_day_start=0 ca_day_count=0 ca_session_cell=''
+
 clock() {
     local ticks
     read -r ticks _ </proc/uptime
@@ -38,15 +44,18 @@ event() {
     } > "$run/events.new" && mv -f "$run/events.new" "$run/events"
 }
 
-# Remember an untested revision across service restarts only while responsible
-# for a lock or rollback. Leave the existing B05 record format unchanged.
+# Remember an untested revision and optional auto-refresh across service restarts
+# only while responsible for a lock or rollback. Backwards-compatible with v0.2.0/v0.2.1.
 save_record() {
-    local mode=$1 old=$2 new=$3 owner=$4 mask=${5:--} previous=${6:--} grant=''
+    local mode=$1 old=$2 new=$3 owner=$4 mask=${5:--} previous=${6:--} opts=''
     if [[ $mode == idle ]]; then
         rm -f "$journal" || return 1
+        auto_refresh=0
     else
-        if [[ $firmware != "$FW" ]] && firmware_allowed; then grant=" fw=$firmware"; fi
-        printf '%s %s %s %s %s %s%s\n' "$mode" "$old" "$new" "$owner" "$mask" "$previous" "$grant" > "$journal.new" &&
+        [[ $mask != - ]] || auto_refresh=0
+        if [[ $firmware != "$FW" ]] && firmware_allowed; then opts+=" fw=$firmware"; fi
+        if (( auto_refresh == 1 )) && [[ $mask != - ]]; then opts+=" ar=1"; fi
+        printf '%s %s %s %s %s %s%s\n' "$mode" "$old" "$new" "$owner" "$mask" "$previous" "$opts" > "$journal.new" &&
             mv -f "$journal.new" "$journal" || return 1
     fi
     sync
@@ -55,9 +64,9 @@ save_record() {
 
 load_record() {
     [[ -e $journal ]] || return 0
-    local mode old new owner mask previous grant extra
-    read -r mode old new owner mask previous grant extra < "$journal" &&
-        [[ $mode =~ ^(trial|managed|clear)$ && $owner =~ ^[01]$ && -z $extra ]] &&
+    local mode old new owner mask previous rest tok grant='' ar=0 seen_fw=0 seen_ar=0
+    read -r mode old new owner mask previous rest < "$journal" &&
+        [[ $mode =~ ^(trial|managed|clear)$ && $owner =~ ^[01]$ ]] &&
         valid_list "$old" && valid_list "$new" && [[ $new != 00 ]] || return 1
     # r1/r2 stored four fields and never owned a temporary mask.
     if [[ -z $mask && -z $previous ]]; then mask=- previous=-; fi
@@ -68,15 +77,130 @@ load_record() {
     elif [[ $owner == 1 && $old == 00 ]]; then
         return 1
     fi
-    if [[ -n $grant ]]; then
-        [[ $grant == fw=* ]] && valid_firmware "${grant#fw=}" || return 1
-    fi
-    allowed_fw=${grant#fw=}
+    for tok in $rest; do
+        case "$tok" in
+            fw=*)
+                (( seen_fw == 0 )) && valid_firmware "${tok#fw=}" || return 1
+                grant=${tok#fw=}
+                seen_fw=1 ;;
+            ar=1)
+                (( seen_ar == 0 )) && [[ $mask != - ]] || return 1
+                ar=1
+                seen_ar=1 ;;
+            *) return 1 ;;
+        esac
+    done
+    allowed_fw=$grant
+    auto_refresh=$ar
     kind=$mode before=$old target=$new prior=$owner policy=$mask previous_policy=$previous
 }
 
+reset_ca_track() {
+    peak_carriers=0 peak_mhz=0 peak_bands='' dropped_bands=''
+    ca_degraded_since=0 ca_drop_logged=false ca_rx_start=''
+    ca_attempts=0 ca_session_cell=''
+}
+
+# Parse band list, count, and total MHz from carriers_json.
+parse_carriers_summary() {
+    local json=$1 item band mhz count=0 sum10=0 bands=''
+    local -a list=()
+    while [[ $json =~ \"band\":([0-9]+),\"mhz\":([0-9]+([.][0-9]+)?) ]]; do
+        band=${BASH_REMATCH[1]}
+        mhz=${BASH_REMATCH[2]}
+        json=${json#*"${BASH_REMATCH[0]}"}
+        count=$((count + 1))
+        list+=("$band")
+        if [[ $mhz == *.* ]]; then
+            sum10=$((sum10 + 10#${mhz%.*} * 10 + 10#${mhz#*.}))
+        else
+            sum10=$((sum10 + 10#$mhz * 10))
+        fi
+    done
+    if (( count > 0 )); then
+        bands=$(printf '%s\n' "${list[@]}" | sort -nu | tr '\n' ',')
+        bands=${bands%,}
+    fi
+    cur_ca_count=$count
+    cur_ca_bands=$bands
+    if (( sum10 % 10 == 0 )); then
+        cur_ca_mhz=$((sum10 / 10))
+    else
+        cur_ca_mhz="$((sum10 / 10)).$((sum10 % 10))"
+    fi
+}
+
+missing_bands_list() {
+    local peak=$1 cur=$2 b out=''
+    local IFS=,
+    for b in $peak; do
+        [[ ",$cur," == *",$b,"* ]] || out+="${out:+,}$b"
+    done
+    printf '%s' "$out"
+}
+
+ca_backoff_s() {
+    case "$ca_attempts" in
+        0) echo 900 ;;
+        1) echo 3600 ;;
+        *) echo 7200 ;;
+    esac
+}
+
+ca_traffic_ok() {
+    local cur_rx
+    cur_rx=$(rx_bytes 2>/dev/null) || return 0
+    [[ $cur_rx =~ ^[0-9]+$ && $ca_rx_start =~ ^[0-9]+$ ]] || return 0
+    (( cur_rx >= ca_rx_start && cur_rx - ca_rx_start >= 2097152 ))
+}
+
+update_ca_track() {
+    local cur_ca_count=0 cur_ca_bands='' cur_ca_mhz=0
+    if [[ $current == 00 || -z $current || $serving != "$current" || $online != true ]]; then
+        if [[ $current == 00 || ( -n $current && $current != "$ca_session_cell" ) ]]; then
+            reset_ca_track
+        fi
+        return 0
+    fi
+    if [[ $ca_session_cell != "$current" ]]; then
+        reset_ca_track
+        ca_session_cell=$current
+    fi
+    parse_carriers_summary "$configured_carriers_json"
+    (( cur_ca_count > 0 )) || return 0
+
+    if (( cur_ca_count > peak_carriers )); then
+        peak_carriers=$cur_ca_count
+        peak_bands=$cur_ca_bands
+        peak_mhz=$cur_ca_mhz
+        dropped_bands=''
+        if (( ca_degraded_since > 0 )); then
+            [[ $ca_drop_logged == true ]] && event ca_restored "$current"
+            ca_degraded_since=0 ca_drop_logged=false ca_rx_start='' ca_attempts=0
+        fi
+    elif (( cur_ca_count == peak_carriers )); then
+        dropped_bands=''
+        peak_bands=$cur_ca_bands
+        peak_mhz=$cur_ca_mhz
+        if (( ca_degraded_since > 0 )); then
+            [[ $ca_drop_logged == true ]] && event ca_restored "$current"
+            ca_degraded_since=0 ca_drop_logged=false ca_rx_start='' ca_attempts=0
+        fi
+    else
+        dropped_bands=$(missing_bands_list "$peak_bands" "$cur_ca_bands")
+        if (( ca_degraded_since == 0 )); then
+            ca_degraded_since=$now
+            ca_drop_logged=false
+            ca_rx_start=$(rx_bytes 2>/dev/null || echo '')
+        elif [[ $ca_drop_logged != true ]] && (( now - ca_degraded_since >= 60 )); then
+            ca_drop_logged=true
+            event ca_drop "$current"
+        fi
+    fi
+}
+
 publish() {
-    local key="$phase/$kind/$current/$reason/$policy/$firmware" managed=false extra=0 available=false
+    local key="$phase/$kind/$current/$reason/$policy/$firmware/$auto_refresh" managed=false extra=0 available=false ar_json=false
     clock
     if [[ $last_reason != "$reason" ]]; then
         if [[ -n $reason ]]; then event "$reason"; else event resumed; fi
@@ -94,6 +218,7 @@ publish() {
     fi
     [[ $kind == managed ]] && managed=true
     [[ $policy != - ]] && extra=${policy##*:}
+    (( auto_refresh == 1 )) && [[ $policy != - ]] && ar_json=true
     can_extend && available=true
     {
         printf '%s %s %s %s ' "$now" "$deadline" "$phase" "$generation"
@@ -103,6 +228,8 @@ publish() {
         printf '"lock":%s,"serving":%s,"target":%s,"previous":%s,"carriers":[%s],' \
             "$(cell_json "$current")" "$(cell_json "$serving")" "$(cell_json "$target")" \
             "$(cell_json "$before")" "$carriers_json"
+        printf '"peakCarriers":%d,"peakMhz":%s,"droppedBands":[%s],"caDegradedSince":%d,"autoRefresh":%s,' \
+            "$peak_carriers" "$peak_mhz" "$dropped_bands" "$ca_degraded_since" "$ar_json"
         printf '"activeMask":"%s","savedMask":"%s","bandPlan":[%s],"extraBand":%d,"canExtend":%s,"bandError":%s,"offlineSince":%d}\n' \
             "$(mask_hex "$active")" "$(mask_hex "$saved")" "$(bands_json)" "$extra" "$available" "$band_error" "$lost"
     } > "$run/snapshot.new" && mv -f "$run/snapshot.new" "$run/snapshot"
@@ -113,22 +240,56 @@ read_nas() (
     flock -w 4 9 && nas "$1"
 )
 
+read_nas_pair() (
+    exec 9>/var/lock/qmi.lock || return 1
+    flock -w 4 9 && nas_pair
+)
+
 snapshot() {
-    local response
-    reason='' firmware='' current='' serving='' carriers_json='' online=false responsive=false link=false active='' saved=''
-    compatible || { reason=unsupported; return 1; }
-    firmware=$(modem_firmware) || { reason=unidentified; return 1; }
+    local response ca_raw pair prev_online=$online cur_rx
+    local prev_current=$current prev_active=$active prev_saved=$saved
+    reason='' firmware='' serving='' carriers_json='' configured_carriers_json='' online=false responsive=false link=false pending_lte=false
+    compatible || { current=''; active=''; saved=''; reason=unsupported; return 1; }
+    firmware=$(modem_firmware) || { current=''; active=''; saved=''; reason=unidentified; return 1; }
     response=$(at 'AT+ZCELLINFO?') || :
     [[ $response == *+ZCELLINFO:* || $response == *OK* || $response == *ERROR* ]] && responsive=true
     serving=$(serving_cell "$response") || serving=''
-    carriers_json=$(carriers "$(at 'AT+ZCAINFO?')" "$serving")
+    ca_raw=$(at 'AT+ZCAINFO?') || ca_raw=''
+    carriers_json=$(carriers "$ca_raw" "$serving")
+    configured_carriers_json=$(carriers "$ca_raw" "$serving" configured)
+    lte_pending && pending_lte=true
     link_up && link=true
-    current=$(read_nas d700) || { current=''; reason=unreadable; return 1; }
-    active=$(read_nas 3400) || active=''
-    saved=$(saved_mask) || saved=''
+    # Never run raw /dev/cdc-wdm0 QMI reads while netifd/qmi.sh is actively negotiating QMI.
+    if [[ $pending_lte == true && -n $prev_current ]]; then
+        current=$prev_current
+        active=$prev_active
+        saved=$prev_saved
+    else
+        current='' active='' saved=''
+        if pair=$(read_nas_pair); then
+            read -r current active <<<"$pair"
+        else
+            reason=unreadable
+            return 1
+        fi
+        saved=$(saved_mask) || saved=''
+    fi
     if legacy_active; then reason=legacy; return 1; fi
     firmware_allowed || { reason=untested; return 1; }
-    if [[ $link == true ]] && reachable; then online=true; fi
+    if [[ $link == true ]]; then
+        cur_rx=$(rx_bytes 2>/dev/null || echo '')
+        # Avoid waking RRC_IDLE with unnecessary pings when real LTE traffic already flows.
+        if [[ $prev_online == true && $kind == managed && $phase == ready && $lost == 0 ]] &&
+           (( now > demand && last_ping > 0 && now - last_ping >= 0 && now - last_ping < 90 )) &&
+           [[ $cur_rx =~ ^[0-9]+$ && $last_rx =~ ^[0-9]+$ &&
+              $cur_rx -ge $last_rx && $((cur_rx - last_rx)) -ge 4096 ]]; then
+            online=true
+        elif reachable; then
+            online=true
+            last_ping=$now
+        fi
+        [[ $cur_rx =~ ^[0-9]+$ ]] && last_rx=$cur_rx
+    fi
     return 0
 }
 
@@ -138,6 +299,7 @@ resume_lte() (
     lock_modem || return 1
     if ! at 'AT+CFUN?' | grep -Eq '^[+]CFUN: *1[[:space:]]*$'; then
         radio 1 || return 1
+        wait_camp
     fi
     link_up || timeout -k 1 10 ifup lte >/dev/null 2>&1
 )
@@ -179,6 +341,7 @@ recover() {
         save_record idle 00 00 0 || { phase=recovery; reason=storage; return; }
     fi
     reset_health
+    reset_ca_track
     phase=ready current=$dest online=false serving='' carriers_json=''
     if [[ $mode == clear && $notice != fallback ]]; then notice=cleared; fi
     [[ -n $notice ]] || notice=restored
@@ -210,6 +373,7 @@ start_trial() {
     save_record trial "$current" "$proposed" "$own" "$mask" "$policy" || { notice=storage; return; }
     phase=applying
     reset_health
+    reset_ca_track
     event testing
     publish
     if [[ $before != "$target" ]] && ! change_cell "$before" "$target"; then
@@ -218,7 +382,47 @@ start_trial() {
         return
     fi
     clock
-    phase=connecting deadline=$((now + 60)) online=false current=$target serving='' carriers_json=''
+    phase=connecting deadline=$((now + 75)) online=false current=$target serving='' carriers_json=''
+}
+
+do_refresh() {
+    local auto=${1:-0}
+    [[ $online == true && -n $current && $current != 00 ]] || { (( auto )) || notice=no_internet; return 1; }
+    phase=refreshing
+    publish
+    if [[ $kind == managed && $policy != - && $saved == "${policy%:*}" && $active == "$(extra_mask "$policy")" ]]; then
+        if refresh_band; then
+            clock
+            if (( auto )); then
+                event ca_auto_refresh "$current"
+            else
+                ca_degraded_since=0 ca_drop_logged=false ca_rx_start=''
+                event ca_refresh "$current"
+                notice=refreshed
+                local pause=${refresh_pause:-2}
+                (( pause > 0 )) && sleep "$pause"
+                snapshot || :
+                update_ca_track
+            fi
+            phase=ready
+            return 0
+        fi
+        phase=ready
+        (( auto )) || notice=band_failed
+        return 1
+    fi
+    # Fallback full reconnect is manual only — never triggered automatically.
+    (( auto == 0 )) || { phase=ready; return 1; }
+    event ca_reconnect "$current"
+    if reconnect_lte "$current"; then
+        clock
+        reset_ca_track
+        phase=ready online=false serving='' carriers_json='' notice=refreshed
+        retry_at=$((now + 60))
+        return 0
+    fi
+    phase=ready notice=refresh_failed
+    return 1
 }
 
 trial_ready() {
@@ -248,8 +452,8 @@ evaluate_trial() {
                 phase=trial deadline=$((now + 30))
                 event connected
             fi
-        elif [[ -z $reason && $responsive == true && $serving != "$target" ]] &&
-            (( now >= deadline - 40 )); then
+        elif [[ -z $reason && $pending_lte != true && $responsive == true && $serving != "$target" ]] &&
+            (( now >= deadline - 30 )); then
             notice=failed
             recover
         fi
@@ -262,6 +466,30 @@ evaluate_trial() {
     fi
 }
 
+maybe_auto_refresh() {
+    (( auto_refresh == 1 )) || return 0
+    [[ $kind == managed && $policy != - && $online == true && $serving == "$target" ]] || return 0
+    (( peak_carriers >= 2 && ca_degraded_since > 0 )) || return 0
+    if (( ca_day_start == 0 || now - ca_day_start >= 86400 )); then
+        ca_day_start=$now
+        ca_day_count=0
+    fi
+    (( ca_day_count < 4 )) || return 0
+    local wait_s
+    wait_s=$(ca_backoff_s)
+    (( now - ca_degraded_since >= wait_s )) || return 0
+    ca_traffic_ok || return 0
+    ca_day_count=$((ca_day_count + 1))
+    ca_attempts=$((ca_attempts + 1))
+    if do_refresh 1; then
+        ca_degraded_since=$now
+        ca_rx_start=$(rx_bytes 2>/dev/null || echo '')
+    else
+        ca_degraded_since=$now
+        ca_rx_start=$(rx_bytes 2>/dev/null || echo '')
+    fi
+}
+
 monitor_lock() {
     if [[ $current != "$target" ]]; then
         # Never reassert the lock after a manual or third-party change.
@@ -269,6 +497,7 @@ monitor_lock() {
         event changed
         save_record idle 00 00 0 || { reason=storage; phase=blocked; return; }
         reset_health
+        reset_ca_track
         notice=changed
         return
     fi
@@ -281,6 +510,8 @@ monitor_lock() {
     if [[ $online == true ]]; then
         (( lost == 0 )) || event online
         lost=0 nocamp=0 retried=false
+        update_ca_track
+        maybe_auto_refresh
         return
     fi
     # Cold boot and a silent modem are not evidence of an unusable cell.
@@ -296,7 +527,7 @@ monitor_lock() {
     elif (( now - lost >= 180 )); then
         event no_internet
     else
-        if (( now - lost >= 45 )) && [[ $link == false && $retried == false ]]; then
+        if (( now - lost >= 45 )) && [[ $link == false && $pending_lte != true && $retried == false ]]; then
             if resume_lte; then retried=true; event retry; fi
         fi
         return
@@ -317,10 +548,14 @@ evaluate() {
             event online
         elif (( now >= retry_at )); then
             retry_at=0
-            if [[ $link == false ]] && resume_lte; then event retry; fi
+            if [[ $link == false && $pending_lte != true ]] && resume_lte; then event retry; fi
         fi
     fi
-    if [[ $kind == managed ]]; then monitor_lock; fi
+    if [[ $kind == managed ]]; then
+        monitor_lock
+    else
+        update_ca_track
+    fi
 }
 
 process_request() {
@@ -352,6 +587,19 @@ process_request() {
             [[ $current != 00 ]] || { notice=unavailable; return; }
             notice=cleared
             clear_lock ;;
+        ready/refresh)
+            [[ $current != 00 ]] || { notice=unavailable; return; }
+            do_refresh 0 || : ;;
+        ready/autorefresh)
+            [[ $kind == managed && $policy != - && ( $freq == 0 || $freq == 1 ) ]] || { notice=unavailable; return; }
+            local prev_ar=$auto_refresh
+            auto_refresh=$freq
+            if save_record managed 00 "$target" 0 "$policy"; then
+                (( auto_refresh == 1 )) && notice=auto_refresh_on || notice=auto_refresh_off
+            else
+                auto_refresh=$prev_ar
+                notice=storage
+            fi ;;
         trial/confirm)
             if (( now < deadline )) && [[ $kind == trial ]] && trial_ready; then
                 if save_record managed 00 "$target" 0 "$policy"; then
@@ -384,7 +632,8 @@ main() {
         while (( !stop )); do sleep 1; done
         return
     fi
-    local demand=0 interval prune
+    local interval prune
+    demand=0
     event started
     prune=$((now + 60))
     while (( !stop )); do
@@ -403,11 +652,14 @@ main() {
             next=0
         fi
         [[ ! -s $run/demand ]] || read -r demand < "$run/demand" || demand=0
+        # Wake promptly when LuCI or the CLI asks for a fresh snapshot during a 30s idle interval.
+        if (( now <= demand && next > now + 6 )); then next=$now; fi
         if (( now >= next )) && [[ $kind != idle || $phase == starting || $now -le $demand || $retry_at -gt 0 ]]; then
             snapshot || :
             evaluate
             publish
-            interval=15
+            interval=30
+            (( lost > 0 || retry_at > 0 )) && interval=15
             (( now <= demand )) && interval=6
             [[ $kind == trial ]] && interval=3
             [[ $phase == recovery ]] && interval=20

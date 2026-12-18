@@ -1,5 +1,6 @@
 """Render the actual view with a simulated LuCI RPC transport in Chromium."""
 from pathlib import Path
+import os
 import re
 import sys
 
@@ -73,7 +74,8 @@ h2 { font-size:24px; }
 """
 
 with sync_playwright() as pw:
-    browser = pw.chromium.launch()
+    exe = os.environ.get("CHROMIUM_PATH")
+    browser = pw.chromium.launch(executable_path=exe) if exe else pw.chromium.launch()
     for locale in ("en", "de"):
         page = browser.new_page(viewport={"width": 1120, "height": 900}, locale=locale)
         errors = []
@@ -112,9 +114,28 @@ with sync_playwright() as pw:
         page.locator(".cl-band").nth(3).click()
         assert page.locator("#cell-extra").is_disabled()
         assert page.locator(".cl-fields .important").is_disabled()
+        # Test dropped-carrier badge, fast refresh modal, and auto-refresh opt-in toggle.
+        page.evaluate("""() => {
+            state.peakCarriers=4; state.droppedBands=[7];
+            state.carriers=state.carriers.filter(c => c.band !== 7);
+            state.generation='degraded';
+            return refresh();
+        }""")
+        assert page.locator(".cl-drop").is_visible()
+        assert "B7" in page.locator(".cl-drop").inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.locator(".cl-refresh").click()
+        assert "B3" in page.locator("#modal").inner_text()
+        page.locator("#modal .important").click()
+        assert page.evaluate("sent") == ["refresh", "degraded"]
+        page.locator("#cell-auto-refresh").click()
+        assert page.evaluate("sent") == ["autorefresh", "degraded", True]
+        page.evaluate("() => { state.autoRefresh=true; return refresh(); }")
+        assert page.locator("#cell-auto-refresh").is_checked()
         page.evaluate("""() => {
             state.extraBand=0; state.generation='different-profile';
             state.bandPlan[1].saved=true; state.bandPlan[3].saved=false;
+            state.droppedBands=[]; state.peakCarriers=3;
             return refresh();
         }""")
         assert page.locator("#cell-extra").input_value() == "0"

@@ -103,6 +103,13 @@ check activeMask 00000020880800c5
 check savedMask 00000020880800c1
 "$cli" confirm
 check managed true
+"$cli" auto-refresh on
+check autoRefresh true
+"$cli" refresh
+check notice refreshed
+check activeMask 00000020880800c5
+"$cli" auto-refresh off
+check autoRefresh false
 "$service" stop
 sleep 2
 test "$(cat /tmp/simmask)" = c100088820000000
