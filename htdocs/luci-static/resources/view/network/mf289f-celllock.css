@@ -72,6 +72,19 @@
 .mf-cell .cl-band:focus-visible { outline: 2px solid var(--cl-accent); outline-offset: 3px; }
 .mf-cell .cl-band-title b { margin-right: .35rem; font-size: 1.5em; }
 .mf-cell .cl-role, .mf-cell .cl-pair, .mf-cell .cl-foot { font-size: .9em; }
+.mf-cell .cl-drop { display: block; margin-top: .2rem; font-size: .88em; color: #b54708; opacity: 1 !important; }
+.mf-cell .cl-card-actions { margin-top: 1rem; }
+.mf-cell .cl-ca-note { margin: .8rem 0 0; }
+.mf-cell .cl-check {
+	display: flex;
+	align-items: flex-start;
+	gap: .55rem;
+	margin: .5rem 0 1rem;
+	font-size: .92em;
+	line-height: 1.45;
+	cursor: pointer;
+}
+.mf-cell .cl-check input { margin-top: .22rem; flex: 0 0 auto; }
 .mf-cell .cl-fields { display: flex; flex-wrap: wrap; gap: .8rem; align-items: flex-end; margin-top: 1.2rem; }
 .mf-cell .cl-fields label { flex: 1 1 7rem; font-weight: 600; margin: 0; }
 .mf-cell .cl-fields input, .mf-cell .cl-fields select {

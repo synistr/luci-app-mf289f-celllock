@@ -112,6 +112,26 @@ release_band() {
     event band_off
 }
 
+# Sub-second carrier refresh: toggle temporary mask (plus -> saved -> plus)
+# to trigger a NAS TAU and fresh blind SCell assignment without disconnecting LTE.
+refresh_band() {
+    local plus try pause=${refresh_pause:-2}
+    [[ $policy != - && $current == "$target" && $serving == "$target" && $online == true ]] || return 1
+    plus=$(extra_mask "$policy") || return 1
+    [[ $saved == "${policy%:*}" && $active == "$plus" ]] || return 1
+    write_mask "$plus" "$saved" || return 1
+    active=$saved
+    (( pause > 0 )) && sleep "$pause"
+    for try in 1 2 3; do
+        if write_mask "$saved" "$plus"; then
+            active=$plus
+            return 0
+        fi
+        (( pause > 0 )) && sleep "$pause"
+    done
+    return 1
+}
+
 reconcile_band() {
     [[ $policy != - ]] || return 0
     if [[ $current != "$target" || $serving != "$target" || $online != true ]]; then

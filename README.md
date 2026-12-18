@@ -4,7 +4,7 @@ Choose your primary LTE cell in LuCI or over SSH while keeping carrier aggregati
 
 ## Tested on
 
-MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) named `lte`.
+MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) named `lte` (both plain raw-ip `wwan0` and QMAP `rmnet0`).
 
 For other modem versions, select **Use anyway** in LuCI or run `mf289f-cell-ui allow-firmware` over SSH. Automatic recovery may fail on untested firmware.
 
@@ -25,6 +25,13 @@ Run as root over SSH. This verifies the installer and adds a signed feed whose k
 3. Click **Test lock**. Once internet access returns, you have **30 seconds** to keep the cell. Otherwise the router restores the previous selection.
 
 Use **Unlock** before uninstalling. A lock can survive a modem reboot.
+
+## Carrier aggregation note
+
+A single-cell lock (`QMI NAS 0x00AF`) suppresses neighbor cell measurement reports (`A3`/`A4`/`A5`) in the B05 modem firmware. Secondary carriers attach reliably when the tower adds them blindly on connection setup, but a carrier dropped later (for example during overnight energy saving) may not return while the router stays continuously in `RRC_CONNECTED`.
+
+- Use **Refresh carriers** (or `mf289f-cell-ui refresh`) to re-request carriers from the tower. When a temporary band is enabled, this toggles the temporary band mask (~1 second interruption, same IP); otherwise it performs a clean LTE reconnect (~1 minute).
+- When a temporary band is active, you can optionally enable **Automatically refresh dropped carriers** (or `mf289f-cell-ui auto-refresh on`). It only uses the ~1 second temporary-band toggle during active downloads, with backoff (15 min / 60 min / 2 h, max 4× per day).
 
 ## Update
 

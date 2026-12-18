@@ -3,7 +3,7 @@
 set -eu
 call() { ubus call mf289f.celllock "$@"; }
 usage() {
-    echo 'Usage: mf289f-cell-ui {status|events|allow-firmware|test EARFCN PCI [--band N]|confirm|restore|unlock}' >&2
+    echo 'Usage: mf289f-cell-ui {status|events|allow-firmware|test EARFCN PCI [--band N]|confirm|restore|unlock|refresh|auto-refresh on|off}' >&2
     exit 2
 }
 action=${1:-status}
@@ -21,7 +21,15 @@ case "$action" in
             band=$5
         fi
         printf -v extra ',"earfcn":%d,"pci":%d,"extraBand":%d' "$2" "$3" "$band" ;;
-    confirm|restore|unlock) (( $# == 1 )) || usage ;;
+    auto-refresh)
+        (( $# == 2 )) || usage
+        case "$2" in
+            on)  extra=',"enabled":true' ;;
+            off) extra=',"enabled":false' ;;
+            *) usage ;;
+        esac
+        action=autorefresh ;;
+    confirm|restore|unlock|refresh) (( $# == 1 )) || usage ;;
     *) usage ;;
 esac
 # An idle reader sleeps until status requests a fresh snapshot.
@@ -33,7 +41,7 @@ for attempt in {1..15}; do
 done
 key=$(jsonfilter -s "$data" -e '@.state.generation') || { echo "$data" >&2; exit 1; }
 [[ $key =~ ^[a-f0-9-]{36}$ ]] || { echo "$data" >&2; exit 1; }
-if [[ $(jsonfilter -s "$data" -e '@.state.reason') == untested && ( $action == test || $action == unlock ) ]]; then
+if [[ $(jsonfilter -s "$data" -e '@.state.reason') == untested && ( $action == test || $action == unlock || $action == refresh || $action == autorefresh ) ]]; then
     echo "Untested modem firmware $(jsonfilter -s "$data" -e '@.state.firmware'). Automatic recovery may fail." >&2
     echo 'Run mf289f-cell-ui allow-firmware to use it anyway.' >&2
     exit 1

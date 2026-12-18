@@ -3,6 +3,9 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Language: de\n"
 
+msgid "A single-cell lock suppresses neighbor measurements (A3/A4/A5) in the modem. Secondary carriers only attach when the tower configures them on connection setup."
+msgstr "Eine Einzelzell-Sperre unterdrückt im Modem Nachbarmessungen (A3/A4/A5). Zusatzträger kommen nur hinzu, wenn der Mast sie beim Verbindungsaufbau blind zuweist."
+
 msgid "Active carriers"
 msgstr "Aktive Träger"
 
@@ -27,8 +30,20 @@ msgstr "Zellsperre wird gesetzt…"
 msgid "Automatic"
 msgstr "Automatisch"
 
+msgid "Automatic carrier refresh disabled."
+msgstr "Automatisches Träger-Aktualisieren deaktiviert."
+
+msgid "Automatic carrier refresh enabled."
+msgstr "Automatisches Träger-Aktualisieren aktiviert."
+
+msgid "Automatic carrier refresh triggered"
+msgstr "Automatisches Träger-Aktualisieren ausgelöst"
+
 msgid "Automatic release during an outage · 90 s without the selected cell or 180 s without internet."
 msgstr "Automatische Freigabe bei Verbindungsverlust nach 90 s ohne Zielzelle oder 180 s ohne Internet."
+
+msgid "Automatically refresh dropped carriers via temporary band (~1 s interruption, max 4×/day)"
+msgstr "Weggefallene Träger automatisch über das Zusatzband neu anfordern (~1 s Unterbrechung, max. 4×/Tag)"
 
 msgid "B%d enabled temporarily"
 msgstr "B%d vorübergehend freigegeben"
@@ -45,6 +60,18 @@ msgstr "Die Zellliste ist nicht lesbar oder wird nicht unterstützt. Prüfe die 
 msgid "Cannot read or save the recovery record. Check free space and the system log."
 msgstr "Die Daten zur Wiederherstellung sind nicht lesbar oder lassen sich nicht speichern. Prüfe Speicherplatz und Systemprotokoll."
 
+msgid "Cannot read the modem firmware version."
+msgstr "Die Firmwareversion des Modems lässt sich nicht auslesen."
+
+msgid "Carrier refresh completed."
+msgstr "Träger erfolgreich neu angefordert."
+
+msgid "Carrier refresh triggered"
+msgstr "Träger-Aktualisierung ausgelöst"
+
+msgid "Carriers restored"
+msgstr "Träger wieder vollständig"
+
 msgid "Cell lock saved. Automatic release is active."
 msgstr "Zellsperre gespeichert. Die automatische Freigabe ist aktiv."
 
@@ -54,17 +81,8 @@ msgstr "Zelltest gestartet"
 msgid "Check both numbers."
 msgstr "Prüfe beide Zahlen."
 
-msgid "Cannot read the modem firmware version."
-msgstr "Die Firmwareversion des Modems lässt sich nicht auslesen."
-
 msgid "Check the MF289F modem and QMI interface “lte” on /dev/cdc-wdm0."
 msgstr "Prüfe das MF289F-Modem und die QMI-Schnittstelle „lte“ an /dev/cdc-wdm0."
-
-msgid "Untested modem firmware. Automatic recovery may fail."
-msgstr "Ungetestete Modem-Firmware. Die automatische Wiederherstellung kann fehlschlagen."
-
-msgid "Use anyway"
-msgstr "Trotzdem verwenden"
 
 msgid "Check your connection now. Without confirmation the router returns to %s."
 msgstr "Prüfe jetzt die Verbindung. Ohne Bestätigung kehrt der Router zur vorherigen Auswahl zurück (%s)."
@@ -77,6 +95,9 @@ msgstr "Innerhalb von %d Sekunden bestätigen"
 
 msgid "Confirmation timed out. The previous selection was restored."
 msgstr "Die Bestätigungsfrist ist abgelaufen. Die vorherige Auswahl wurde wiederhergestellt."
+
+msgid "Could not refresh carriers. Check the LTE connection."
+msgstr "Träger ließen sich nicht neu anfordern. Prüfe die LTE-Verbindung."
 
 msgid "Could not verify the temporary band. Check both band masks."
 msgstr "Die vorübergehende Bandfreigabe ließ sich nicht bestätigen. Prüfe beide Bandmasken."
@@ -111,6 +132,12 @@ msgstr "LTE-Zellsperre"
 msgid "LTE must pass the internet check before a test."
 msgstr "Vor dem Test muss der Internetzugang über LTE funktionieren."
 
+msgid "LTE reconnect triggered to refresh carriers"
+msgstr "LTE-Neuverbindung zum Träger-Aktualisieren ausgelöst"
+
+msgid "LTE will disconnect to request all carriers from the tower again. Stay on local Wi-Fi or Ethernet. Reconnecting can take about a minute."
+msgstr "LTE wird getrennt, um alle Träger erneut vom Mast anzufordern. Bleibe im lokalen WLAN oder LAN. Der Verbindungsaufbau kann etwa eine Minute dauern."
+
 msgid "LTE will disconnect. Stay on local Wi-Fi or Ethernet. Reconnecting can take about a minute."
 msgstr "LTE wird getrennt. Bleibe im lokalen WLAN oder LAN. Der Verbindungsaufbau kann etwa eine Minute dauern."
 
@@ -119,6 +146,9 @@ msgstr "Letzte 24 Stunden · bis zu 100 Einträge · beim Neustart gelöscht"
 
 msgid "Lock removed. The network can select the primary cell."
 msgstr "Sperre aufgehoben. Das Netz kann die Hauptzelle wieder wählen."
+
+msgid "Missing %s (previously %dCA)"
+msgstr "%s fehlt (zuvor %dCA)"
 
 msgid "Modem checks resumed"
 msgstr "Modemprüfung fortgesetzt"
@@ -151,6 +181,15 @@ msgstr "Modem wird ausgelesen…"
 msgid "Recovery is incomplete. Keep the router powered on while the service retries."
 msgstr "Die Wiederherstellung ist noch nicht abgeschlossen. Lass den Router während der weiteren Versuche eingeschaltet."
 
+msgid "Refresh LTE carriers?"
+msgstr "LTE-Träger neu anfordern?"
+
+msgid "Refresh carriers"
+msgstr "Träger neu anfordern"
+
+msgid "Refreshing LTE carriers…"
+msgstr "LTE-Träger werden neu angefordert…"
+
 msgid "Remove the cell lock?"
 msgstr "Zellsperre aufheben?"
 
@@ -172,6 +211,9 @@ msgstr "Gespeicherte Maske"
 msgctxt "mf289f-celllock"
 msgid "Secondary"
 msgstr "Zusatzträger"
+
+msgid "Secondary carrier dropped"
+msgstr "Zusatzträger weggefallen"
 
 msgid "Select a carrier above or enter a local cell."
 msgstr "Wähle oben einen Träger oder gib die Daten einer lokalen Zelle ein."
@@ -199,6 +241,9 @@ msgstr "Zielzelle seit 90 Sekunden nicht erreichbar"
 
 msgid "Temporary band"
 msgstr "Temporäres Zusatzband"
+
+msgid "Temporary band B%d will be toggled briefly (~1 second interruption, IP address stays unchanged)."
+msgstr "Das temporäre Zusatzband B%d wird kurz aus- und wieder eingeschaltet (~1 Sekunde Unterbrechung, die IP-Adresse bleibt gleich)."
 
 msgid "Test lock"
 msgstr "Sperre testen"
@@ -244,6 +289,12 @@ msgstr "Die Sperre für diese Zelle ist bereits aktiv."
 
 msgid "Unlock"
 msgstr "Sperre aufheben"
+
+msgid "Untested modem firmware. Automatic recovery may fail."
+msgstr "Ungetestete Modem-Firmware. Die automatische Wiederherstellung kann fehlschlagen."
+
+msgid "Use anyway"
+msgstr "Trotzdem verwenden"
 
 msgid "Use the existing lock without reconnecting LTE."
 msgstr "Vorhandene Sperre ohne LTE-Neuverbindung übernehmen."
