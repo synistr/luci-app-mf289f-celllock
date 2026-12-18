@@ -41,6 +41,7 @@ define Package/luci-app-mf289f-celllock/install
 	$(INSTALL_BIN) ./root/etc/init.d/mf289f-cell-ui $(1)/etc/init.d/
 	$(INSTALL_BIN) ./root/usr/sbin/mf289f-cell-ui $(1)/usr/sbin/
 	$(INSTALL_BIN) ./root/usr/libexec/mf289f-celllock/worker $(1)/usr/libexec/mf289f-celllock/
+	echo '$(PKG_VERSION)-r$(PKG_RELEASE)' > $(1)/usr/libexec/mf289f-celllock/version
 	$(INSTALL_DATA) ./root/usr/libexec/mf289f-celllock/*.sh $(1)/usr/libexec/mf289f-celllock/
 	$(INSTALL_BIN) ./root/usr/libexec/rpcd/mf289f.celllock $(1)/usr/libexec/rpcd/
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d $(1)/usr/share/rpcd/acl.d

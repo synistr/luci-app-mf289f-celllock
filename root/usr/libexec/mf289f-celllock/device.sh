@@ -127,10 +127,10 @@ discover() {
     find_qmi && find_ports
 }
 
-# A valid firmware response is the read-only AT probe. Unknown USB products
-# additionally need an explicit MF289F model in the revision string.
+# Some serial functions answer CGMR but lack the vendor cell commands. Prefer
+# a verified cell report. Keep a revision-verified port for offline recovery.
 identify() {
-    local port previous=${1:-}
+    local port previous=${1:-} failure=unidentified fallback='' revision='' status='' sim='' rank=0 best=0
     local -a candidates=()
     # Keep a working fallback port while this USB instance is present.
     for port in "${ports[@]}"; do
@@ -140,14 +140,37 @@ identify() {
     done
     for port in "${candidates[@]}"; do
         TTY=$port
-        firmware=$(modem_firmware) || continue
+        firmware=$(modem_firmware) || {
+            case $? in
+                75) failure=at_busy ;;
+                2) [[ $failure == at_busy ]] || failure=at_timeout ;;
+            esac
+            continue
+        }
         if [[ ${firmware^^} != *MF289F* && ( $usb_id != *:1432 || ${firmware^^} =~ MF[0-9]{3} ) ]]; then
             reason=wrong_modem
             return 1
         fi
-        return 0
+        sample_cell || { failure=at_busy; continue; }
+        case "$cell_status" in
+            ok) return 0 ;;
+            empty) rank=5 ;;
+            error) rank=4 ;;
+            invalid) rank=3 ;;
+            timeout) rank=2 ;;
+            *) rank=1 ;;
+        esac
+        # A specific SIM fault is more informative than a generic empty OK.
+        if sim_blocked; then rank=6; fi
+        if (( rank > best )); then
+            fallback=$TTY revision=$firmware status=$cell_status sim=$sim_status best=$rank
+        fi
     done
-    TTY='' firmware='' reason=unidentified
+    if [[ -n $fallback ]]; then
+        TTY=$fallback firmware=$revision cell_status=$status sim_status=$sim
+        return 0
+    fi
+    TTY='' firmware='' reason=$failure
     return 1
 }
 

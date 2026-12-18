@@ -10,6 +10,7 @@ function method(name, params) {
 
 const status = method('status', []);
 const getEvents = method('events', []);
+const getDiagnostics = method('diagnostics', []);
 const commands = {
 	configure: method('configure', [ 'generation', 'interface', 'atPort' ]),
 	allow: method('allow', [ 'generation' ]),
@@ -41,6 +42,8 @@ const messages = {
 	wrong_link: _('The active data device does not match the QMI modem. Check the interface settings.'),
 	selection_failed: _('Could not save the selection. Check the available interfaces and ports.'),
 	unidentified: _('Cannot read the modem firmware version.'),
+	at_busy: _('The AT port is busy. The service will retry automatically.'),
+	at_timeout: _('The modem did not respond in time. Check the AT port under Modem connection.'),
 	untested: _('Untested modem firmware. Automatic recovery may fail.'),
 	unreadable: _('Cannot read a supported cell list. Check the QMI connection.'),
 	legacy: _('The existing mf289f-celllock service controls this modem. This page is read-only while that service is running or enabled.'),
@@ -95,6 +98,29 @@ function pair(cell) {
 	return cell ? 'EARFCN %d · PCI %d'.format(cell.earfcn, cell.pci) : _('Automatic');
 }
 
+function modemWarning(state) {
+	switch (state.simStatus) {
+		case 'missing': return _('No SIM detected. Check that the SIM is inserted.');
+		case 'pin': return _('SIM PIN required. Check the PIN in the QMI interface settings.');
+		case 'puk': return _('SIM locked. Contact your operator for the PUK.');
+		case 'busy': return _('The SIM is busy. The service will retry automatically.');
+		case 'failure': return _('The modem reports a SIM error. Check the SIM card.');
+	}
+	switch (state.registration) {
+		case 'unregistered': return _('The modem is not registered on the LTE network.');
+		case 'searching': return _('The modem is searching for an LTE network.');
+		case 'denied': return _('The network refused LTE registration. Check the SIM and operator settings.');
+		case 'emergency': return _('Only emergency service is available.');
+	}
+	if (state.cellStatus === 'timeout') return messages.at_timeout;
+	if (state.cellStatus === 'empty') return _('No serving cell reported. Wait for reception before testing a lock.');
+	if (['invalid', 'error', 'unknown'].includes(state.cellStatus))
+		return _('Cannot read the serving cell. Check the AT port under Modem connection.');
+	if (!state.online && ['home', 'roaming'].includes(state.registration))
+		return _('Registered on LTE, but the internet check failed.');
+	return '';
+}
+
 function button(label, type, click) {
 	return E('button', { 'class': 'btn cbi-button ' + type, 'type': 'button', 'click': click }, label);
 }
@@ -131,10 +157,38 @@ return view.extend({
 		let choicesKey = '';
 		const active = E('code'), saved = E('code');
 		const history = E('ol', { 'class': 'cl-events' });
+		const diagnostics = button(_('Show diagnostics'), 'cbi-button-neutral cl-diagnostics', async () => {
+			diagnostics.disabled = true;
+			let report;
+			try { report = await getDiagnostics(); }
+			catch (e) { report = { error: 'rpc' }; }
+			finally { diagnostics.disabled = false; }
+			if (!report?.diagnostics) {
+				ui.addNotification(null, E('p', {}, messages[report?.error] || messages.rpc));
+				return;
+			}
+			const json = JSON.stringify({ stale: report.stale, diagnostics: report.diagnostics }, null, 2);
+			const preview = E('pre', { 'class': 'cl-report' });
+			preview.textContent = json;
+			ui.showModal(_('Anonymized diagnostics'), [
+				E('p', {}, _('Review the report before sharing. Nothing is uploaded.')),
+				report.stale ? E('p', {}, _('This snapshot is old. Wait for an update and reopen the report.')) : '',
+				preview,
+				E('div', { 'class': 'right' }, [
+					button(_('Close'), 'cbi-button-neutral', () => ui.hideModal()), ' ',
+					button(_('Download JSON'), 'cbi-button-action important', () => {
+						const href = URL.createObjectURL(new Blob([json + '\n'], { type: 'application/json' }));
+						const link = E('a', { href, download: 'mf289f-diagnostics.json' });
+						link.click();
+						setTimeout(() => URL.revokeObjectURL(href), 1000);
+					})
+				])
+			]);
+		});
 		const log = E('details', { 'class': 'cl-card cl-log' }, [
 			E('summary', {}, _('Event log')),
 			E('p', { 'class': 'cl-foot' }, _('Last 24 hours · up to 100 events · cleared on reboot')),
-			history
+			history, diagnostics
 		]);
 		let logSerial = 0, formKey = '';
 		async function refreshLog() {
@@ -233,7 +287,7 @@ return view.extend({
 			const blocked = !invalid && primary && primary.saved === false;
 			extra.disabled = locked || !state.canExtend || blocked || unsupported;
 			const unchanged = same && state.managed && (state.extraBand || 0) === +extra.value;
-			start.disabled = !!(locked || !state.online || invalid || unsupported || blocked || unchanged ||
+			start.disabled = !!(locked || !state.online || !state.serving || invalid || unsupported || blocked || unchanged ||
 				(+extra.value && extra.disabled));
 			unlock.disabled = locked || !state.lock;
 			unlock.hidden = !state.lock;
@@ -392,7 +446,7 @@ return view.extend({
 			queued = !!data.queued || stale;
 			const cells = state.carriers || [];
 			current.textContent = state.serving ? pair(state.serving) : '—';
-			lock.textContent = !p || (state.reason && !state.lock && ![ 'legacy', 'untested' ].includes(state.reason))
+			lock.textContent = !p || (state.reason && !state.lock && state.reason !== 'untested')
 				? '—' : pair(state.lock);
 			width.textContent = cells.length
 				? (cells.length === 1 ? '1' : cells.length + 'CA') + ' · ' +
@@ -408,16 +462,22 @@ return view.extend({
 			showBands(cells);
 			cardActions.hidden = !state.lock || changing || p === 'blocked' || !p || !!state.reason;
 			caNote.hidden = !state.lock || !p;
+			const warning = !stale && (p === 'ready' || ['untested', 'unreadable'].includes(state.reason))
+				? modemWarning(state) : '';
 			const code = data.error || error || (state.notice === 'selection_failed' && state.notice) || state.reason ||
-				(stale ? 'starting' : '') || (state.bandError && 'band_failed') || (!changing && state.notice);
-			message.hidden = !code && !(!changing && data.queued);
-			note.textContent = code ? messages[code] || messages.rpc : _('Request queued…');
+				(stale ? 'starting' : '') || (!warning && ((state.bandError && 'band_failed') || (!changing && state.notice)));
+			message.hidden = !code && !warning && !(!changing && data.queued);
+			note.textContent = code ? messages[code] || messages.rpc : warning || _('Request queued…');
 			if (code === 'untested') note.textContent = state.firmware + ' · ' + messages.untested;
+			if (warning && (code === 'untested' || code === 'unreadable')) note.textContent += ' ' + warning;
 			allow.hidden = !writable || code !== 'untested' || ![ 'blocked', 'recovery' ].includes(p);
 			error = '';
 			inputs.hidden = changing || p === 'blocked' || !p;
 			monitor.hidden = !state.managed || changing || p === 'blocked';
-			monitor.textContent = state.offlineSince ? _('Internet check failed. The service is monitoring the connection.') :
+			const paused = ['timeout', 'unknown', 'invalid'].includes(state.cellStatus) ||
+				(state.simStatus && !['ready', 'unknown'].includes(state.simStatus));
+			monitor.textContent = paused ? _('Automatic release is paused until the modem and SIM respond normally.') :
+				state.offlineSince ? _('Internet check failed. The service is monitoring the connection.') :
 				_('Automatic release during an outage · 90 s without the selected cell or 180 s without internet.');
 			autoRefreshBox.hidden = !state.managed || !state.extraBand || changing || p === 'blocked' || !!state.reason;
 			autoRefreshInput.checked = !!state.autoRefresh;

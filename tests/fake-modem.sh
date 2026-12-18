@@ -37,10 +37,19 @@ at() {
     case "$1" in
       'AT+CGMR') cat /tmp/simfw ;;
       'AT+ZNLOCKBAND?') echo '+ZNLOCKBAND: 20880800c1,2000000400380' ;;
-      'AT+ZCELLINFO?') echo '+ZCELLINFO: 10000, 110, LTE B1, 100' ;;
+      'AT+ZCELLINFO?'|'AT+ZCELLINFO?;+ZCAINFO?')
+        if [[ -e /tmp/no-sim ]]; then echo ERROR; return 1; fi
+        echo '+ZCELLINFO: 10000, 110, LTE B1, 100'
+        [[ $1 != 'AT+ZCELLINFO?' ]] || return 0
+        ;&
       'AT+ZCAINFO?')
         if [[ -r /tmp/simca ]]; then cat /tmp/simca
-        else echo '+ZCAINFO: 110, 1, 42, 100, 20.0; 210, 2, 28, 9460, 10.0;'; fi ;;
+        else echo '+ZCAINFO: 110, 1, 42, 100, 20.0; 210, 2, 28, 9460, 10.0;'; fi
+        echo OK ;;
+      'AT+CPIN?')
+        if [[ -e /tmp/no-sim ]]; then echo '+CME ERROR: 10'; return 1; fi
+        echo '+CPIN: READY' ;;
+      'AT+CEREG?') echo '+CEREG: 0,1' ;;
       *) return 1 ;;
     esac
 }

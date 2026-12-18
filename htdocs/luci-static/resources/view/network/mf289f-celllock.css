@@ -125,6 +125,8 @@
 }
 .mf-cell .cl-events time { color: var(--cl-accent); font-weight: 600; }
 .mf-cell .cl-events .cl-pair { opacity: .8; }
+.mf-cell .cl-diagnostics { margin-top: .75rem; }
+.cl-report { max-height: 50vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 40rem) {
 	.mf-cell .cl-events li { grid-template-columns: auto 1fr; }
 	.mf-cell .cl-events .cl-pair { grid-column: 2; }

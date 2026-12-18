@@ -40,6 +40,34 @@ eq "$(carriers "$raw" 01c900220b)" ''
 echo "PASS  NAS frames, cell ranges, unknown band, CA states"
 
 (
+    # Capture the actual wire bytes in an ordinary file. Stub the response
+    # only, so changes to the MF289F-specific NAS messages fail this test.
+    QMI=$run/request-frame
+    same_binding() { :; }
+    same_usb() { :; }
+    network_status() { :; }
+    timeout() { echo "$response"; }
+    hexdump() { cat; }
+    frame_is() {
+        local expected=$1
+        shift
+        : > "$QMI"
+        nas_raw_on_cid 7 "$@" >/dev/null
+        eq "$(od -An -tx1 -v "$QMI" | tr -d ' \n')" "$expected"
+    }
+    response=011300800307020100af00070002040000000000
+    frame_is 011400000307000100af00080001050001c900220b af00 01c900220b
+    frame_is 011000000307000100af00040001010000 af00 00
+    response=$frame
+    frame_is 010c00000307000100d7000000 d700
+    response=0113008003070201003300070002040000000000
+    frame_is 011b0000030700010033000f00150800c50008882000000017010000 3300 c500088820000000
+    response=011e008003070201003400120002040000000000150800c100088820000000
+    frame_is 010c0000030700010034000000 3400
+)
+echo "PASS  MF289F NAS cell lock, unlock, temporary band and readback bytes"
+
+(
     at() { [[ $1 == 'AT+CGMR' ]] && printf '%s\n' "$reply"; }
     reply=$'AT+CGMR\n\n'"$FW"$'\nOK'
     eq "$(modem_firmware)" "$FW"
@@ -52,6 +80,72 @@ echo "PASS  NAS frames, cell ranges, unknown band, CA states"
     reject modem_firmware
 )
 echo "PASS  firmware query, echo, quoted revision, ambiguous and failed replies"
+
+(
+    TTY=/dev/ttyUSB7
+    cell='+ZCELLINFO: 10000, 210, Unknown Band, 9460'
+    reject serving_cell "$cell"$'\n'"$cell"
+    reject serving_cell "unrelated $cell"
+    at() {
+        echo "$1" >> "$run/commands"
+        case "$1" in
+            'AT+ZCELLINFO?;+ZCAINFO?') echo ERROR; return 1 ;;
+            'AT+ZCELLINFO?') printf '%s\n%s\nOK\n' "$1" "$cell" ;;
+            'AT+ZCAINFO?') printf '%s\nOK\n' "$raw" ;;
+        esac
+    }
+    sample_cell
+    eq "$cell_status/$serving/$ca_raw" "ok/$pcell/$raw"
+    sample_cell
+    eq "$(wc -l < "$run/commands")" 5
+    at() { printf 'AT+ZCELLINFO?\n\nOK\n'; }
+    sample_cell
+    eq "$cell_status/$serving/$ca_raw" empty//
+    at() { printf '%s\n%s\nOK\n' "$cell" "$cell"; }
+    sample_cell
+    eq "$cell_status/$serving/$ca_raw" invalid//
+    at() { echo "$cell"; return 2; }
+    sample_cell
+    eq "$cell_status/$serving/$ca_raw" timeout//
+    at() { echo '+CME ERROR: 13'; return 1; }
+    sample_cell
+    eq "$cell_status/$serving/$ca_raw/$sim_status" error///failure
+    at() { echo "$cell"; echo OK; }
+    split_queries=()
+    sample_cell
+    eq "$cell_status/$serving/$ca_raw" "ok/$pcell/"
+)
+(
+    at() {
+        case "$1" in
+            'AT+CPIN?')
+                if [[ $pin == +CME* ]]; then echo "$pin"; return 1; fi
+                printf '%s\n%s\nOK\n' "$1" "$pin" ;;
+            'AT+CEREG?') printf '+CEREG: 2, %s,"abcd","00112233",7\nOK\n' "$reg" ;;
+        esac
+    }
+    reg=1
+    for pair in '10 missing' '11 pin' '12 puk' '13 failure' '14 busy' '15 failure'; do
+        pin="+CME ERROR: ${pair% *}" sim_status=unknown
+        diagnose_registration
+        eq "$sim_status/$registration" "${pair#* }/unknown"
+    done
+    pin='+CME ERROR: SIM not inserted' sim_status=unknown
+    diagnose_registration
+    eq "$sim_status" missing
+    for code in PIN PUK; do
+        pin="+CPIN: SIM $code" sim_status=unknown
+        diagnose_registration
+        eq "$sim_status" "${code,,}"
+    done
+    pin='+CPIN: READY' sim_status=unknown
+    for pair in '0 unregistered' '1 home' '2 searching' '3 denied' '4 unknown' '5 roaming' '8 emergency'; do
+        reg=${pair% *} registration=unknown
+        diagnose_registration
+        eq "$sim_status/$registration" "ready/${pair#* }"
+    done
+)
+echo "PASS  split fallback, incomplete and duplicate replies, CME errors, PIN/PUK and LTE registration"
 
 frame=011e008003070201003400120002040000000000150800c100088820000000
 eq "$(parse_reply "$frame" 07 3400)" c100088820000000
@@ -121,10 +215,14 @@ reachable() { ping_count=$((ping_count+1)); [[ $net == true ]]; }
 sim_fw=$FW
 at() {
     if [[ $1 == 'AT+CGMR' ]]; then echo "$sim_fw"
-    elif [[ $1 == 'AT+ZCAINFO?' && -n $sim_ca ]]; then echo "$sim_ca"
-    elif [[ $awake == true ]]; then echo OK; fi
+    elif [[ $awake != true ]]; then return 2
+    elif [[ $1 == 'AT+CPIN?' ]]; then echo "${sim_pin:-+CPIN: READY}"
+    elif [[ $1 == 'AT+CEREG?' ]]; then echo "${sim_reg:-+CEREG: 0,0}"
+    elif [[ $1 == AT+ZCELLINFO* && ${cell_error:-0} == 1 ]]; then echo ERROR; return 1
+    elif [[ $1 == *'+ZCAINFO?' && -n $sim_ca ]]; then echo "$sim_ca"
+    else echo OK; fi
 }
-serving_cell() { [[ $awake == true ]] && echo "${camp-$modem}"; }
+serving_cell() { [[ -n ${camp-$modem} ]] && echo "${camp-$modem}"; }
 saved_mask() { echo "$nv"; }
 read_nas() { if [[ $1 == d700 ]]; then echo "$modem"; else echo "$modem_mask"; fi; }
 read_nas_pair() {
@@ -238,6 +336,43 @@ legacy=0 valid=0
 tick
 eq "$phase/$reason" blocked/unsupported
 valid=1
+(
+    journal=$run/sim-health
+    tick
+    camp=''
+    act test 100 290
+    eq "$notice/$writes" unavailable/0
+    unset camp
+    tick
+    act test 100 290 3
+    tick
+    act confirm
+    net=false cell_error=1 sim_pin='+CPIN: SIM PIN'
+    tick
+    now=$((now+200)); tick
+    eq "$kind/$sim_status/$lost/$modem_mask" "managed/pin/0/$plus"
+    sim_pin='+CPIN: READY' sim_reg='+CEREG: 0,2'
+    tick
+    eq "$registration/$cell_status/$lost/$nocamp" "searching/error/$now/0"
+    now=$((now+90)); tick
+    eq "$kind/$nocamp" managed/0
+    now=$((now+90)); tick
+    eq "$kind/$modem/$notice" idle/00/fallback
+)
+(
+    journal=$run/unknown-cell
+    tick
+    act test 100 290
+    tick
+    act confirm
+    net=false camp='' sim_reg='+CEREG: 0,5'
+    tick
+    now=$((now+90)); tick
+    eq "$kind/$registration/$nocamp" managed/roaming/0
+    act unlock
+    eq "$kind/$modem" idle/00
+)
+echo "PASS  paused recovery on SIM faults, responding modem outage, registration grace and offline unlock"
 (
     journal=$run/band-grace
     tick

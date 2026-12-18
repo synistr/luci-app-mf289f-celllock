@@ -36,6 +36,16 @@ Open **Modem connection** to see what the app found. If more than one interface 
 
 Over SSH, `mf289f-cell-ui status` shows the detected devices, available choices and any reason for pausing. Use `mf289f-cell-ui select wan` to select an interface, `mf289f-cell-ui select wan /dev/ttyUSB7` to also pin a detected AT port, or `mf289f-cell-ui select -` to reset both. These settings only affect the cell lock app.
 
+Automatic detection prefers a port that returns a valid serving cell. The service reads the cell and carriers together when possible and falls back to separate queries. Without reception it keeps a port that can identify the modem, so you can still unlock. A new test requires a valid serving cell and working LTE internet access.
+
+If the AT port stays busy, close other modem dashboards or pause their polling. The service checks for open ports and uses the shared lock `/var/lock/modem-at.lock`. Other apps can still start a query without taking this lock.
+
+### Troubleshooting
+
+LuCI reports SIM faults and LTE registration problems when the modem provides that information. The service checks these only when the serving cell or LTE connectivity check fails, so a healthy connection can show `unknown` for both in the report. It never submits a PIN or PUK. A missing modem response or a confirmed SIM fault pauses automatic release of a saved lock. An explicit modem error alone cannot trigger the shorter 90-second release timer.
+
+For a GitHub issue, open **Event log → Show diagnostics** and review the report before clicking **Download JSON**. Over SSH, use `mf289f-cell-ui diagnostics`. Both read the last snapshot without querying the modem or uploading anything. If `stale` is true, open the LuCI page or run `mf289f-cell-ui status`, wait for an update and try again. The report excludes interface names, device paths, identifiers, addresses, cell numbers, raw modem replies and the event log. Full status output and screenshots can contain these details.
+
 ### LTE connectivity checks
 
 The service checks the selected LTE data device with IPv4 and IPv6 ping. If all pings fail, it tries TCP port 443 on the same addresses using `curl`. A single successful connection is enough. Receiving at least 64 KiB between checks on the target cell defers automatic release when probes fail. Confirming a test still requires a successful probe.

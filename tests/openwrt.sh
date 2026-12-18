@@ -87,6 +87,7 @@ bash -eu -c '
 sleep 2
 test "$(mf289f-cell-ui status | jsonfilter -e '@.state.reason')" = no_qmi
 cli=mf289f-cell-ui
+test "$("$cli" diagnostics | jsonfilter -e '@.diagnostics.reason')" = no_qmi
 if "$cli" allow-firmware; then exit 1; fi
 service=/etc/init.d/$cli
 check() {
@@ -134,6 +135,15 @@ check qmi /dev/cdc-wdm3
 check atPort /dev/ttyUSB7
 check netDevice wwan3
 check l3Device rmnet4
+check cellStatus ok
+report=$("$cli" diagnostics)
+test "$(jsonfilter -s "$report" -e '@.diagnostics.queryMode')" = combined
+test "$(jsonfilter -s "$report" -e '@.diagnostics.dataPath')" = stacked
+test "$(jsonfilter -s "$report" -e '@.diagnostics.firmwareClass')" = other
+test "$(jsonfilter -s "$report" -e '@.diagnostics.reason')" = untested
+test "$(jsonfilter -s "$report" -e '@.diagnostics.version')" != development
+if echo "$report" | grep -Eq 'mobile_WAN|ttyUSB|cdc-wdm|wwan3|rmnet4|TEST_B06|earfcn|pci|generation|events|20880800c1'; then exit 1; fi
+echo 'PASS  anonymous report with real rpcd, CLI and jsonfilter'
 "$cli" select mobile_WAN /dev/ttyUSB7
 check preferredPort /dev/ttyUSB7
 test "$(uci -q get mf289f_celllock.modem.interface)" = mobile_WAN
@@ -151,6 +161,12 @@ grep -q 'allow-firmware' /tmp/warning
 test "$(cat /tmp/simcell)" = 00
 "$cli" allow-firmware
 check phase ready
+touch /tmp/no-sim
+check simStatus missing
+test "$("$cli" diagnostics | jsonfilter -e '@.diagnostics.simStatus')" = missing
+if "$cli" test 100 110; then exit 1; fi
+rm /tmp/no-sim
+check cellStatus ok
 test "$(cat /tmp/simcell)" = 00
 check canExtend true
 "$cli" test 100 110 --band 3

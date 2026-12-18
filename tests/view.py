@@ -1,5 +1,6 @@
 """Render the actual view with a simulated LuCI RPC transport in Chromium."""
 from pathlib import Path
+import json
 import os
 import re
 import sys
@@ -57,6 +58,9 @@ window.events = [
 window.rpc = {declare: spec => async (...args) => {
     if (spec.method === 'status') return {state, remaining:29, queued:window.queued, age:window.age};
     if (spec.method === 'events') return {events};
+    if (spec.method === 'diagnostics') return {
+        stale:false, diagnostics:{reason:'',cellStatus:'ok',queryMode:'combined'}, state
+    };
     window.sent=[spec.method, ...args]; return {queued:true};
 }};
 window.view = {extend: v => v};
@@ -100,6 +104,28 @@ with sync_playwright() as pw:
             page.locator(".mf-cell").screenshot(path=root / "assets" / f"panel-{locale}.png")
         page.set_viewport_size({"width": 345, "height": 780})
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.locator(".cl-diagnostics").click()
+        preview = page.locator(".cl-report").inner_text()
+        assert json.loads(preview) == {"stale": False, "diagnostics": {
+            "reason": "", "cellStatus": "ok", "queryMode": "combined"}}
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        with page.expect_download() as save:
+            page.locator("#modal .important").click()
+        assert save.value.suggested_filename == "mf289f-diagnostics.json"
+        assert save.value.path().read_text().strip() == preview
+        page.locator("#modal .cbi-button-neutral").click()
+        page.evaluate("() => { state.serving=null; state.cellStatus='error'; return refresh(); }")
+        assert page.locator(".cl-fields .important").is_disabled()
+        assert ("AT-Port" if locale == "de" else "AT port") in page.locator(".cl-note").inner_text()
+        assert page.locator(".cl-fields .cbi-button-reset").is_enabled()
+        page.evaluate("() => { state.online=false; state.simStatus='puk'; return refresh(); }")
+        assert "PUK" in page.locator(".cl-note").inner_text()
+        page.evaluate("() => { state.simStatus='ready'; state.registration='denied'; return refresh(); }")
+        assert "LTE" in page.locator(".cl-note").inner_text()
+        page.evaluate("""() => {
+            state.online=true; state.serving=state.lock; state.registration='unknown';
+            state.cellStatus='ok'; return refresh();
+        }""")
         page.locator(".cl-fields .important").click()
         assert '30' in page.locator("#modal").inner_text()
         page.locator("#modal .important").click()
@@ -207,7 +233,7 @@ with sync_playwright() as pw:
         for reason in ("unsupported", "unidentified", "unreadable", "storage", "no_qmi", "no_control",
                        "wrong_modem", "multiple_qmi", "missing_interface", "modem_changed", "no_netdev",
                        "no_at", "missing_port", "invalid_selection", "network_unavailable", "network_pending",
-                       "wrong_link", "shared_modem"):
+                       "wrong_link", "shared_modem", "at_busy", "at_timeout"):
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             page.evaluate("reason => { state.reason=reason; return refresh(); }", reason)
             assert not allow.is_visible()
@@ -218,6 +244,9 @@ with sync_playwright() as pw:
         }""", js)
         assert not allow.is_visible()
         assert not page.locator(".cl-selection").is_visible()
+        page.locator(".cl-log summary").click()
+        page.locator(".cl-diagnostics").click()
+        assert page.locator(".cl-report").is_visible()
         assert not errors, errors
         print("PASS", locale, "view, mobile width, B3, log, confirmation, firmware opt-in and read-only mode")
         page.close()
