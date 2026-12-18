@@ -87,6 +87,7 @@ const eventLabels = {
 	ca_restored: _('Carriers restored'),
 	ca_refresh: _('Carrier refresh triggered'),
 	ca_auto_refresh: _('Automatic carrier refresh triggered'),
+	setup_stopped: _('Stopped stalled LTE setup to restore the previous cell'),
 	ca_reconnect: _('LTE reconnect triggered to refresh carriers')
 };
 
@@ -163,7 +164,7 @@ return view.extend({
 		const autoRefreshInput = E('input', { 'type': 'checkbox', 'id': 'cell-auto-refresh' });
 		const autoRefreshBox = E('label', { 'class': 'cl-check', 'for': 'cell-auto-refresh', 'hidden': '' }, [
 			autoRefreshInput,
-			E('span', {}, _('Automatically refresh dropped carriers via temporary band (~1 s interruption, max 4×/day)'))
+			E('span', {}, _('Automatically refresh dropped carriers via temporary band (brief interruption, max 4×/day)'))
 		]);
 		const confirm = button(_('Keep this cell'), 'cbi-button-apply important', () => submit('confirm'));
 		const restore = button(_('Restore previous selection'), 'cbi-button-reset', () => submit('restore'));
@@ -220,11 +221,6 @@ return view.extend({
 				connection.open = true;
 		}
 
-		function fastRefreshAvailable() {
-			return !!(state.managed && state.extraBand && state.canExtend &&
-				state.activeMask && state.savedMask && state.activeMask !== state.savedMask);
-		}
-
 		function updateForm() {
 			updateSelection();
 			allow.disabled = !writable || pending || queued || allow.hidden;
@@ -241,7 +237,8 @@ return view.extend({
 				(+extra.value && extra.disabled));
 			unlock.disabled = locked || !state.lock;
 			unlock.hidden = !state.lock;
-			refreshBtn.disabled = locked || !state.lock || !state.online;
+			refreshBtn.disabled = locked || !state.lock || !state.online ||
+				!['band', 'reconnect'].includes(state.refreshMode);
 			autoRefreshInput.disabled = locked || !state.managed || !state.extraBand;
 			for (const [ input, max ] of [ [freq, 65535], [pci, 503] ])
 				input.setAttribute('aria-invalid', String(!!input.value && !valid(input, max)));
@@ -288,11 +285,11 @@ return view.extend({
 		function ask(action) {
 			if (action === 'refresh') {
 				if (refreshBtn.disabled) return;
-				const fast = fastRefreshAvailable();
+				const fast = state.refreshMode === 'band';
 				const key = state.generation;
 				ui.showModal(_('Refresh LTE carriers?'), [
 					E('p', {}, fast
-						? _('Temporary band B%d will be toggled briefly (~1 second interruption, IP address stays unchanged).').format(state.extraBand)
+						? _('The router will briefly toggle temporary band B%d without restarting LTE. Data transfers may pause for a few seconds.').format(state.extraBand)
 						: _('LTE will disconnect to request all carriers from the tower again. Stay on local Wi-Fi or Ethernet. Reconnecting can take about a minute.')),
 					E('div', { 'class': 'right' }, [
 						button(_('Cancel'), 'cbi-button-neutral', () => ui.hideModal()), ' ',

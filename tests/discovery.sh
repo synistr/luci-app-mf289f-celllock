@@ -83,6 +83,55 @@ data_dev=data4
 echo "PASS  arbitrary QMI names and device numbers, AT association, direct and stacked data paths"
 
 (
+    # No real network I/O. Both protocols must follow QMAP and ignore
+    # default routes, proxies, DNS names and untrusted command options.
+    ping() {
+        [[ $1 == -I && $2 == data4 ]] || return 1
+        echo "$7" >> "$run/icmp"
+        [[ $7 == "$pong" ]]
+    }
+    curl() {
+        echo "$*" >> "$run/tcp"
+        [[ $1 == -q && $2 == --interface && $3 == 'if!data4' &&
+           $4 == --noproxy && $5 == '*' && ${!#} == "$connected" ]] || return 1
+        echo 192.0.2.1
+        return 35
+    }
+    pong=2606:4700:4700::1111 connected=''
+    reachable
+    [[ ! -e $run/tcp ]]
+    pong='' connected='https://1.1.1.1/'
+    reachable
+    connected='https://[2606:4700:4700::1111]/'
+    reachable
+    connected=''
+    reject reachable
+    uci() { [[ $* == '-q get mf289f_celllock.modem.probe' ]] && echo "$config"; }
+    for ip in 1.1.1.1 192.0.2.255 2606:4700:4700::1111 ::1 2001:db8:: 1:2:3:4:5:6:7:8; do
+        valid_probe_target "$ip"
+    done
+    for ip in host.example 1.2.3.777 1.2.3.04 -I fe::2::1 ab:cd 1:2:3:4::5:6:7:8; do
+        reject valid_probe_target "$ip"
+    done
+    config='--help host.example'
+    load_probe_targets
+    eq "${probe_targets[0]}" 1.1.1.1
+    config='2001:db8::1 192.0.2.5'
+    load_probe_targets
+    eq "${probe_targets[*]}" "$config"
+    connected='https://[2001:db8::1]/'
+    reachable
+    config='192.0.2.5'
+    load_probe_targets
+    reject reachable
+    pong=192.0.2.5
+    reachable
+    data_dev=wwan0
+    reject reachable
+)
+echo "PASS  IPv6 and TCP fallback on the LTE link, configurable numeric targets and total loss"
+
+(
     profile=''
     blocked no_qmi
     profile=wan mock_node=/dev/cdc-wdm42
@@ -111,6 +160,17 @@ echo "PASS  arbitrary QMI names and device numbers, AT association, direct and s
     identify
     eq "${#peers[@]}" 0
     spare_node=$mock_node
+    # A new profile can appear between a snapshot and a write. The
+    # discovered list inside same_binding must be checked before returning.
+    reject same_binding
+    ubus() { printf '%s\n' true false qmi data4; }
+    reject same_binding
+    reject same_binding network
+    ubus() { printf '%s\n' false true qmi; }
+    reject same_binding
+    ubus() { printf '%s\n' false false qmi; }
+    same_binding
+    ubus() { return 1; }
     discover
     eq "${peers[*]}" spare
     reject network_status
@@ -220,6 +280,95 @@ echo "PASS  USB re-enumeration invalidates stale requests, recovery stays on the
     [[ ! -e $run/unsafe ]]
 )
 echo "PASS  stale action, unknown interface status, no QMI during negotiation"
+
+# Exercise the netifd cancellation and actual rollback path on a stuck trial.
+# Files stand in for shared state across the real lock and radio subshells.
+(
+    journal=$run/recovery
+    lock_operations() { :; }
+    lock_modem() { same_binding && network_status; }
+    clock() { :; }
+    sleep() { :; }
+    radio() { [[ -e $run/down ]]; }
+    wait_camp() { :; }
+    ubus() {
+        [[ $* == "-t 3 call network.interface.$profile status" ]] || return 1
+        if [[ -e $run/down ]]; then printf '%s\n' false false qmi
+        else printf '%s\n' "$state_up" "$fake_pending" qmi data4; fi
+    }
+    timeout() {
+        [[ $5 == mobile_WAN ]] || exit 1
+        echo "$4 $5" >> "$run/setup"
+        case "$4" in
+            ifdown) touch "$run/down" ;;
+            ifup) rm -f "$run/down" ;;
+            *) return 1 ;;
+        esac
+    }
+    nas() {
+        [[ -e $run/down ]] || { touch "$run/unsafe"; return 1; }
+        case $1 in
+            d700) cat "$run/cell" ;;
+            af00) echo "$2" > "$run/cell" ;;
+            *) return 1 ;;
+        esac
+    }
+    read_nas_pair() { nas d700; }
+    discover
+    identify
+    now=1000 phase=connecting deadline=1075 setup_timeout=1075
+    trial_device=$(binding '')
+    save_record trial 00 0122016400 0
+    echo "$target" > "$run/cell"
+    state_up=false fake_pending=true
+    tick() { snapshot || :; evaluate; }
+    now=1074
+    tick
+    eq "$phase" connecting
+    [[ ! -e $run/setup && ! -e $run/unsafe ]]
+    (
+        # Refuse a different profile or USB instance, an up link, a second
+        # modem manager or a profile added since discovery.
+        now=1075
+        ( profile=other; tick; eq "$phase" recovery )
+        ( trial_device=old; tick; eq "$phase" recovery )
+        ( state_up=true; tick; eq "$phase" recovery )
+        ( legacy_active() { :; }; tick; eq "$phase" recovery )
+        ( pin=$profile other=1 spare_node=$mock_node; reject cancel_setup )
+        [[ ! -e $run/setup && ! -e $run/unsafe ]]
+    )
+    (
+        # Stuck teardown never permits NAS and is rate limited.
+        timeout() { echo "$4" >> "$run/stuck"; }
+        now=1075; tick
+        eq "$kind/$phase" trial/recovery
+        now=1095; tick
+        eq "$(cat "$run/stuck")" $'ifdown\nifup'
+        [[ ! -e $run/unsafe ]]
+    )
+    (
+        # A failed modem read after cancellation still restores the interface.
+        read_nas_pair() { return 1; }
+        now=1075; tick
+        eq "$phase/$reason" recovery/unreadable
+        eq "$(cat "$run/setup")" $'ifdown mobile_WAN\nifup mobile_WAN'
+        [[ ! -e $run/down ]]
+        rm "$run/setup"
+    )
+    (
+        phase=starting now=1100
+        load_record
+        tick
+        eq "$trial_iface/$setup_timeout" mobile_WAN/1175
+        now=1174; tick
+        [[ ! -e $run/setup ]]
+    )
+    now=1075; tick
+    eq "$kind/$phase/$(cat "$run/cell")" idle/ready/00
+    eq "$(cat "$run/setup")" $'ifdown mobile_WAN\nifup mobile_WAN'
+    [[ ! -e $run/down && ! -e $run/unsafe && ! -e $journal ]]
+)
+echo "PASS  bounded setup cancellation, peer and USB guards, restart grace and guarded rollback"
 
 # Only return the allocated NAS ID, even on a failed exchange.
 (

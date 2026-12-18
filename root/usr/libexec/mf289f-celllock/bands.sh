@@ -134,6 +134,16 @@ refresh_band() {
 
 reconcile_band() {
     [[ $policy != - ]] || return 0
+    # A missing AT reply or a failed probe is inconclusive. Keep an existing
+    # temporary band through transient failures, never add one on bad data.
+    # A positively identified different cell still requires immediate release.
+    if [[ $kind == managed && $current == "$target" && ( -z $serving || $serving == "$target" ) &&
+          ( -z $serving || $online != true ) ]]; then
+        (( band_unhealthy_since > 0 )) || band_unhealthy_since=$now
+        (( now - band_unhealthy_since >= 30 )) || return 0
+    else
+        band_unhealthy_since=0
+    fi
     if [[ $current != "$target" || $serving != "$target" || $online != true ]]; then
         release_band
         return

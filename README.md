@@ -26,6 +26,8 @@ Run as root over SSH. This verifies the installer and adds a signed feed whose k
 
 Use **Unlock** before uninstalling. A lock can survive a modem reboot.
 
+If OpenWrt is still connecting 75 seconds after a test changes the cell, the service asks OpenWrt to stop that setup before restoring the previous cell. It verifies the original interface and USB modem and waits until the interface is down. If another profile is active or OpenWrt cannot confirm the state, recovery waits and retries. Keep the router powered on and check the event log.
+
 ### Modem connection
 
 The app matches the OpenWrt QMI interface, USB control device, AT port and data link automatically. Keep your existing interface name and network settings. The app needs the MF289F modem in QMI mode. MBIM and ModemManager connections are unsupported.
@@ -34,12 +36,26 @@ Open **Modem connection** to see what the app found. If more than one interface 
 
 Over SSH, `mf289f-cell-ui status` shows the detected devices, available choices and any reason for pausing. Use `mf289f-cell-ui select wan` to select an interface, `mf289f-cell-ui select wan /dev/ttyUSB7` to also pin a detected AT port, or `mf289f-cell-ui select -` to reset both. These settings only affect the cell lock app.
 
+### LTE connectivity checks
+
+The service checks the selected LTE data device with IPv4 and IPv6 ping. If all pings fail, it tries TCP port 443 on the same addresses using `curl`. A single successful connection is enough. Receiving at least 64 KiB between checks on the target cell defers automatic release when probes fail. Confirming a test still requires a successful probe.
+
+The default targets are `1.1.1.1`, `2606:4700:4700::1111` and `9.9.9.9`. If your operator filters these addresses, set one to four numeric IP addresses that respond to ping or accept TCP on port 443. For example, to use just the first two targets, add these entries under `config modem 'modem'` in `/etc/config/mf289f_celllock`.
+
+```uci
+list probe '1.1.1.1'
+list probe '2606:4700:4700::1111'
+```
+
+Run `/etc/init.d/mf289f-cell-ui restart` after editing. Remove the entries and restart to restore the defaults.
+
 ## Carrier aggregation note
 
 A single-cell lock (`QMI NAS 0x00AF`) suppresses neighbor cell measurement reports (`A3`/`A4`/`A5`) in the B05 modem firmware. Secondary carriers attach reliably when the tower adds them blindly on connection setup, but a carrier dropped later (for example during overnight energy saving) may not return while the router stays continuously in `RRC_CONNECTED`.
 
-- Use **Refresh carriers** (or `mf289f-cell-ui refresh`) to re-request carriers from the tower. When a temporary band is enabled, this toggles the temporary band mask (~1 second interruption, same IP); otherwise it performs a clean LTE reconnect (~1 minute).
-- When a temporary band is active, you can optionally enable **Automatically refresh dropped carriers** (or `mf289f-cell-ui auto-refresh on`). It only uses the ~1 second temporary-band toggle during active downloads, with backoff (15 min / 60 min / 2 h, max 4× per day).
+- Use **Refresh carriers** (or `mf289f-cell-ui refresh`) to re-request carriers from the tower. Check `refreshMode` in the CLI status first. With a temporary band, `band` briefly toggles that band. If the service cannot verify the band, it cancels the refresh. Without a temporary band, `reconnect` restarts LTE and can take about a minute.
+- One missing cell report or failed connectivity check leaves a confirmed temporary band in place. Persistent failures trigger removal after 30 seconds. A confirmed switch to another primary cell triggers immediate removal. Rolling back a trial restores the previous auto-refresh setting.
+- When a temporary band is active, you can optionally enable **Automatically refresh dropped carriers** (or `mf289f-cell-ui auto-refresh on`). It only toggles the temporary band during active downloads, with backoff (15 min / 60 min / 2 h, max 4× per day).
 
 ## Update
 

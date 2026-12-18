@@ -238,6 +238,65 @@ legacy=0 valid=0
 tick
 eq "$phase/$reason" blocked/unsupported
 valid=1
+(
+    journal=$run/band-grace
+    tick
+    act test 100 290 3
+    tick
+    camp=''
+    tick
+    eq "$phase/$modem_mask" trial/$plus
+    unset camp
+    tick
+    act confirm
+    tick
+    eq "$kind/$auto_refresh/$mwrite" managed/0/1
+    camp=''
+    tick
+    eq "$online/$modem_mask/$mwrite" true/$plus/1
+    unset camp
+    now=$((now+6)); tick
+    net=false
+    now=$((now+30)); tick
+    eq "$online/$modem_mask/$mwrite" false/$plus/1
+    net=true
+    now=$((now+6)); tick
+    eq "$modem_mask/$mwrite/$band_unhealthy_since" "$plus/1/0"
+    net=false
+    tick
+    now=$((now+29)); tick
+    eq "$mwrite" 1
+    now=$((now+1)); tick
+    eq "$modem_mask/$mwrite" "$default/2"
+    net=true
+    tick
+    eq "$modem_mask/$mwrite" "$plus/3"
+    camp=$(encode 2850 201)
+    tick
+    eq "$modem_mask/$mwrite" "$default/4"
+)
+echo "PASS  transient AT and probe misses keep B3, sustained failures and a different cell release it"
+(
+    journal=$run/traffic
+    tick
+    act test 100 290 3
+    tick
+    act confirm
+    sim_rx=1000000 demand=99999
+    tick
+    net=false
+    tick
+    eq "$online/$lost" false/$now
+    now=$((now+180)) sim_rx=19000000
+    tick
+    eq "$online/$lost/$kind/$modem_mask/$mwrite" "false/0/managed/$plus/1"
+    act test 2850 201
+    eq "$notice/$kind" no_internet/managed
+    tick
+    now=$((now+180)); tick
+    eq "$kind/$notice" idle/fallback
+)
+echo "PASS  flowing LTE data defers automatic release without authorizing an offline trial"
 tick
 act test 2850 201
 eq "$phase/$kind/$modem" connecting/trial/01c900220b
@@ -509,6 +568,32 @@ echo "PASS  failed write, failed recovery, conflicting external lock, damaged jo
     tick
     eq "$kind/$peak_carriers/$peak_bands/$dropped_bands" "managed/4/1,3,7,28/"
 
+    # A short refresh cannot silently escalate when either mask disappears
+    # after the dialog opened, including between submission and execution.
+    eq "$offered_refresh" band
+    for missing in active saved; do
+        (
+            key=$generation old_mw=$mwrite
+            if [[ $missing == active ]]; then
+                read_nas() { [[ $1 == d700 ]] && echo "$modem"; }
+            else
+                saved_mask() { return 1; }
+            fi
+            act refresh
+            eq "$notice/$reconnects/$mwrite/$offered_refresh" "stale/0/$old_mw/"
+            [[ $generation != "$key" ]]
+            printf 'refresh %s 0 0 0\n' "$key" > "$run/request"
+            process_request
+            eq "$notice/$reconnects" stale/0
+        )
+    done
+    (
+        allow_band=false
+        act refresh
+        eq "$notice/$reconnects" band_failed/0
+    )
+    echo "PASS  refresh confirmation expires on a mask change, no reconnect on read or toggle failure"
+
     # Verify lte_pending skips raw QMI reads while keeping verified current/active state.
     : > "$run/nas_reads"
     read_nas_pair() { echo 1 >> "$run/nas_reads"; printf '%s %s\n' "$modem" "$modem_mask"; }
@@ -528,6 +613,11 @@ echo "PASS  failed write, failed recovery, conflicting external lock, damaged jo
     now=$((now+30))
     tick
     eq "$ping_count/$online" "0/true"
+    (
+        net=false sim_rx=1200000
+        act test 2850 201
+        eq "$kind/$notice/$ping_count" managed/no_internet/1
+    )
     # When UI demand IS active, always do a live ping.
     demand=$((now+20))
     sim_rx=1020000
@@ -565,6 +655,31 @@ echo "PASS  failed write, failed recovery, conflicting external lock, damaged jo
     load_record
     eq "$auto_refresh/$kind" "1/managed"
 
+    # An unconfirmed new policy cannot discard the previous opt-in, even
+    # when the worker restarts with a bandless trial in the journal.
+    for action in restore restart confirm; do
+        (
+            journal=$run/opt-in-$action
+            tick
+            act test 2850 201
+            tick
+            eq "$phase/$policy/$offered_refresh" trial/-/
+            case $action in
+                restart) phase=starting auto_refresh=0; load_record; tick ;;
+                *) act "$action" ;;
+            esac
+            tick
+            if [[ $action == confirm ]]; then
+                eq "$target/$policy/$auto_refresh" "01c900220b/-/0"
+                ! grep -q ' ar=1' "$journal"
+            else
+                eq "$target/$policy/$auto_refresh/$modem_mask" "0122016400/$default:3/1/$plus"
+                grep -q ' ar=1' "$journal"
+            fi
+        )
+    done
+    echo "PASS  rollback restores auto-refresh after a bandless trial and a restart"
+
     # Auto-refresh waits for backoff (900s) AND active download (>= 2 MiB).
     tick
     now=$((now+900))
@@ -581,6 +696,11 @@ echo "PASS  failed write, failed recovery, conflicting external lock, damaged jo
     old_mw=$mwrite
     tick
     eq "$((mwrite - old_mw))" 0
+    (
+        sim_ca='' sim_rx=4000000
+        tick
+        eq "$ca_attempts/$ca_day_count/$mwrite" "0/0/$old_mw"
+    )
     sim_rx=4000000   # > 2 MiB -> triggers 1st auto-refresh
     tick
     eq "$((mwrite - old_mw))" 2
@@ -615,13 +735,24 @@ echo "PASS  failed write, failed recovery, conflicting external lock, damaged jo
     tick
     act autorefresh 1
     eq "$auto_refresh/$notice" "0/unavailable"
+    eq "$offered_refresh" reconnect
+    reject do_refresh band 1
     old_rc=$reconnects
     act refresh
     eq "$notice/$((reconnects - old_rc))" "refreshed/1"
     grep -q ' ca_reconnect ' "$run/events"
 
-    # Invalid journal ar=1 without extra band must be rejected.
+    # An opt-in without a current or previously confirmed band is invalid.
     echo "managed 00 0122016400 0 - - ar=1" > "$journal"
+    reject load_record
+    echo "trial 00 0122016400 0 - - ar=1" > "$journal"
+    reject load_record
+    # Never authorize pending setup cancellation from a malformed record.
+    for opts in 'setup=wan' 'usb=2-1:19d2:1432 setup=../bad' 'usb=2-1:19d2:1432 setup=wan setup=LTE'; do
+        echo "trial 00 0122016400 0 - - $opts" > "$journal"
+        reject load_record
+    done
+    echo "trial 0122016400 0122016400 1 - - usb=2-1:19d2:1432 setup=wan" > "$journal"
     reject load_record
     rm -f "$journal"
 )

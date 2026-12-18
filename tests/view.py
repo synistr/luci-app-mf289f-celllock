@@ -41,7 +41,7 @@ window.state = {
         {band:7,low:2750,high:3449,primary:true,saved:true},
         {band:28,low:9210,high:9659,primary:true,saved:true}
     ],
-    managed:true, extraBand:3, lock:{earfcn:100, pci:110},
+    managed:true, extraBand:3, refreshMode:'band', lock:{earfcn:100, pci:110},
     carriers:[
         {earfcn:100, pci:110, band:1, mhz:20},
         {earfcn:2850, pci:201, band:7, mhz:20},
@@ -129,20 +129,27 @@ with sync_playwright() as pw:
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         page.locator(".cl-refresh").click()
         assert "B3" in page.locator("#modal").inner_text()
+        page.evaluate("() => { state.refreshMode=''; state.generation='missing'; return refresh(); }")
+        assert page.locator(".cl-refresh").is_disabled()
         page.locator("#modal .important").click()
         assert page.evaluate("sent") == ["refresh", "degraded"]
+        page.evaluate("() => { state.refreshMode='band'; state.generation='degraded'; return refresh(); }")
         page.locator("#cell-auto-refresh").click()
         assert page.evaluate("sent") == ["autorefresh", "degraded", True]
         page.evaluate("() => { state.autoRefresh=true; return refresh(); }")
         assert page.locator("#cell-auto-refresh").is_checked()
         page.evaluate("""() => {
-            state.extraBand=0; state.generation='different-profile';
+            state.extraBand=0; state.generation='different-profile'; state.refreshMode='reconnect';
             state.bandPlan[1].saved=true; state.bandPlan[3].saved=false;
             state.droppedBands=[]; state.peakCarriers=3;
             return refresh();
         }""")
         assert page.locator("#cell-extra").input_value() == "0"
         assert page.locator("#cell-extra option").all_text_contents()[1:] == ["B28"]
+        page.locator(".cl-refresh").click()
+        assert "minute" in page.locator("#modal").inner_text().lower()
+        page.locator("#modal .important").click()
+        assert page.evaluate("sent") == ["refresh", "different-profile"]
         page.evaluate("() => { state.bandPlan[3].saved=true; return refresh(); }")
         assert not page.locator("#cell-extra").is_visible()
         page.evaluate("() => { state.reason='legacy'; state.phase='blocked'; return refresh(); }")
