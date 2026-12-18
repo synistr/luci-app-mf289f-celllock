@@ -107,10 +107,13 @@ now=1000 modem=00 linked=true pending_flag=false fail=0 writes=0 reconnects=0 va
 refresh_pause=0 sim_ca='' sim_rx='' ping_count=0
 clock() { :; }
 sync() { :; }
-compatible() { (( valid )); }
+discover() { (( valid )) || { reason=unsupported; return 1; }; ports=(/dev/ttyUSB1); usb_id=2-1:19d2:1432; }
 legacy_active() { (( legacy )); }
-lte_pending() { [[ $pending_flag == true ]]; }
-link_up() { [[ $linked == true ]]; }
+network_status() {
+    pending_lte=$pending_flag
+    [[ $pending_flag == false ]] || { reason=network_pending; return 1; }
+    link=$linked
+}
 rx_bytes() { [[ -n $sim_rx ]] && echo "$sim_rx" || return 1; }
 default=c100088820000000 plus=c500088820000000
 nv=$default modem_mask=$default net=true awake=true allow_band=true mwrite=0 switches=0
@@ -492,6 +495,13 @@ echo "PASS  failed write, failed recovery, conflicting external lock, damaged jo
     reset_health; reset_ca_track
     sim_ca='+ZCAINFO: 290, 1, 49403, 100, 20.0; 204, 2, 7, 2850, 20.0; 98, 2, 3, 1801, 20.0; 431, 2, 28, 9460, 10.0;'
     sim_rx=1000000
+    (
+        pending_flag=true current=''
+        read_nas_pair() { echo 1 >> "$run/unsafe_read"; }
+        tick
+        eq "$phase/$reason/$current" blocked/network_pending/
+        [[ ! -e $run/unsafe_read ]]
+    )
     tick
     act test 100 290 3
     tick
@@ -505,6 +515,7 @@ echo "PASS  failed write, failed recovery, conflicting external lock, damaged jo
     pending_flag=true
     tick
     eq "$(wc -l < "$run/nas_reads")/$current/$active" "0/0122016400/$plus"
+    eq "$reason/$modem_mask" "network_pending/$plus"
     pending_flag=false
     tick
     eq "$(wc -l < "$run/nas_reads")" 1
@@ -557,6 +568,15 @@ echo "PASS  failed write, failed recovery, conflicting external lock, damaged jo
     # Auto-refresh waits for backoff (900s) AND active download (>= 2 MiB).
     tick
     now=$((now+900))
+    (
+        sim_rx=''
+        reject ca_traffic_ok
+        sim_rx=100
+        reject ca_traffic_ok
+        eq "$ca_rx_start" 100
+        sim_rx=2097252
+        ca_traffic_ok
+    )
     sim_rx=1500000   # only ~0.5 MiB -> must NOT trigger
     old_mw=$mwrite
     tick

@@ -30,6 +30,9 @@ window.E = (tag, attrs, children) => {
     return node;
 };
 window.state = {
+    interface:'mobile_WAN', qmi:'/dev/cdc-wdm3', atPort:'/dev/ttyUSB7',
+    l3Device:'rmnet4', netDevice:'wwan3', interfaces:['mobile_WAN'],
+    atPorts:['/dev/ttyUSB7','/dev/ttyUSB8'], preferredInterface:'', preferredPort:'',
     online:true, phase:'ready', generation:'initial', serving:{earfcn:100, pci:110},
     savedMask:'00000020880800c1', activeMask:'00000020880800c5', canExtend:true,
     bandPlan:[
@@ -143,7 +146,7 @@ with sync_playwright() as pw:
         page.evaluate("() => { state.bandPlan[3].saved=true; return refresh(); }")
         assert not page.locator("#cell-extra").is_visible()
         page.evaluate("() => { state.reason='legacy'; state.phase='blocked'; return refresh(); }")
-        assert not page.locator(".cl-fields").is_visible()
+        assert not page.locator(".cl-fields:not(.cl-selection)").is_visible()
         assert page.locator(".cl-band").first.is_disabled()
         assert not allow.is_visible()
         page.evaluate("""() => {
@@ -164,7 +167,41 @@ with sync_playwright() as pw:
         page.evaluate("() => { state.phase='recovery'; return refresh(); }")
         assert allow.is_enabled() and allow.is_visible()
         page.evaluate("() => { state.phase='blocked'; return refresh(); }")
-        for reason in ("unsupported", "unidentified", "unreadable", "storage"):
+        page.evaluate("""() => {
+            state.reason='multiple_qmi'; state.generation='choose';
+            state.interface=''; state.l3Device=''; state.netDevice=''; state.qmi=''; state.atPort='';
+            state.atPorts=[]; state.interfaces=['mobile_WAN','LTE2'];
+            state.lock=null; state.firmware=''; return refresh();
+        }""")
+        assert page.locator('.cl-connection').evaluate('el => el.open')
+        assert page.locator('.cl-metrics strong').nth(1).inner_text() == '—'
+        assert page.locator('#cell-port').is_disabled()
+        page.locator('#cell-interface').select_option('LTE2')
+        page.evaluate("refresh()")
+        assert page.locator('#cell-interface').input_value() == 'LTE2'
+        page.locator('.cl-selection button').click()
+        assert page.evaluate('sent') == ['configure','choose','LTE2','-']
+        page.evaluate("""() => {
+            state.reason=''; state.phase='ready'; state.generation='pin';
+            state.interface=state.preferredInterface='LTE2';
+            state.l3Device='rmnet4'; state.qmi='/dev/cdc-wdm3'; state.atPort='/dev/ttyUSB7';
+            state.atPorts=['/dev/ttyUSB7','/dev/ttyUSB8']; return refresh();
+        }""")
+        assert 'rmnet4' in page.locator('.cl-connection').inner_text()
+        assert '/dev/ttyUSB7' in page.locator('.cl-connection').inner_text()
+        assert page.locator('.cl-selection button').is_disabled()
+        page.locator('#cell-port').select_option('/dev/ttyUSB8')
+        page.locator('.cl-selection button').click()
+        assert page.evaluate('sent') == ['configure','pin','LTE2','/dev/ttyUSB8']
+        page.locator('#cell-interface').select_option('-')
+        page.locator('.cl-selection button').click()
+        assert page.evaluate('sent') == ['configure','pin','-','-']
+        page.evaluate("() => { state.phase='blocked'; return refresh(); }")
+        for reason in ("unsupported", "unidentified", "unreadable", "storage", "no_qmi", "no_control",
+                       "wrong_modem", "multiple_qmi", "missing_interface", "modem_changed", "no_netdev",
+                       "no_at", "missing_port", "invalid_selection", "network_unavailable", "network_pending",
+                       "wrong_link", "shared_modem"):
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             page.evaluate("reason => { state.reason=reason; return refresh(); }", reason)
             assert not allow.is_visible()
         page.evaluate("""source => {
@@ -173,6 +210,7 @@ with sync_playwright() as pw:
             return refresh();
         }""", js)
         assert not allow.is_visible()
+        assert not page.locator(".cl-selection").is_visible()
         assert not errors, errors
         print("PASS", locale, "view, mobile width, B3, log, confirmation, firmware opt-in and read-only mode")
         page.close()

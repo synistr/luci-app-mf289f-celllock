@@ -1,12 +1,36 @@
 # Test fixture mounted into a disposable container with no network or radio.
 refresh_pause=0
-compatible() { return 0; }
+sys=/tmp/test-sys
+char_device() { [[ $1 == /dev/cdc-wdm3 || $1 =~ ^/dev/ttyUSB[678]$ ]]; }
 legacy_active() { return 1; }
-lte_pending() { [[ -e /tmp/pending ]]; }
-link_up() { return 0; }
-rx_bytes() { [[ -r /tmp/simrx ]] && cat /tmp/simrx || return 1; }
-reachable() { [[ ! -e /tmp/down ]]; }
+ubus() {
+    if [[ $* == '-t 3 call network.interface.spare status' ]]; then
+        echo '{"up":false,"pending":false,"proto":"qmi"}'
+        return
+    fi
+    [[ $* == '-t 3 call network.interface.mobile_WAN status' ]] || return 1
+    if [[ -e /tmp/ifdown ]]; then
+        echo '{"up":false,"pending":false,"proto":"qmi"}'
+    elif [[ -e /tmp/pending ]]; then
+        echo '{"up":false,"pending":true,"proto":"qmi"}'
+    else
+        echo '{"up":true,"pending":false,"proto":"qmi","l3_device":"rmnet4"}'
+    fi
+}
+ping() { [[ $1 == -I && $2 == rmnet4 && ! -e /tmp/down ]]; }
+timeout() {
+    [[ $5 == mobile_WAN ]] || return 1
+    echo "$4 $5" >> /tmp/cycles
+    case "$4" in
+        ifdown) touch /tmp/ifdown ;;
+        ifup) rm -f /tmp/ifdown ;;
+        *) return 1 ;;
+    esac
+}
+radio() { [[ -f /tmp/ifdown ]]; }
+wait_camp() { :; }
 at() {
+    [[ $TTY == /dev/ttyUSB7 ]] || return 1
     case "$1" in
       'AT+CGMR') cat /tmp/simfw ;;
       'AT+ZNLOCKBAND?') echo '+ZNLOCKBAND: 20880800c1,2000000400380' ;;
@@ -18,7 +42,9 @@ at() {
     esac
 }
 nas() {
+    [[ $QMI == /dev/cdc-wdm3 && ! -e /tmp/pending ]] || { touch /tmp/unsafe_read; return 1; }
     case "$1" in
+        af00) [[ -f /tmp/ifdown ]] && echo "$2" > /tmp/simcell ;;
         d700) cat /tmp/simcell ;;
         3400) cat /tmp/simmask ;;
         3300) echo "$2" > /tmp/simmask ;;
@@ -31,6 +57,3 @@ nas_pair() {
     mask=$(nas 3400) || mask=''
     printf '%s %s\n' "$cl" "$mask"
 }
-change_cell() { [[ $1 == "$(cat /tmp/simcell)" ]] && echo "$2" > /tmp/simcell; }
-reconnect_lte() { [[ $1 == "$(cat /tmp/simcell)" ]] && echo 1 >> /tmp/reconnects; }
-resume_lte() { return 0; }

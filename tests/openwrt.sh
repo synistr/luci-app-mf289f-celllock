@@ -24,6 +24,7 @@ echo "$hash  $tmp/rootfs.tar.gz" | sha256sum -c -
 image=$(docker import "$tmp/rootfs.tar.gz")
 mkdir "$tmp/deps"
 run=(docker run --network none --rm -i -v "$tmp/deps:/deps:ro" -v "$PWD/dist:/dist:ro"
+    -v "$PWD/tests/usb-fixture.sh:/usb-fixture.sh:ro"
     -v "$PWD/tests/fake-modem.sh:/fake-modem.sh:ro" "$image" /bin/sh)
 
 # Fetch the signed OpenWrt indexes and just the missing dependencies outside
@@ -59,13 +60,14 @@ sleep 1
 /etc/init.d/rpcd start
 cp /deps/repos /etc/apk/repositories.d/distfeeds.list
 echo zte,mf289f > /tmp/sysinfo/board_name
+touch /etc/config/network
 uhttpd -h /dist/feed -p 127.0.0.1:8123
 sleep 1
 sed -n '/^(f=/p' /dist/release.md >/tmp/install
 test -s /tmp/install
 sh /tmp/install
 sleep 2
-test "$(mf289f-cell-ui status | jsonfilter -e '@.state.reason')" = unsupported
+test "$(mf289f-cell-ui status | jsonfilter -e '@.state.reason')" = no_qmi
 cli=mf289f-cell-ui
 if "$cli" allow-firmware; then exit 1; fi
 service=/etc/init.d/$cli
@@ -81,15 +83,51 @@ check() {
 }
 "$service" stop
 sleep 1
-cat /fake-modem.sh >> /usr/libexec/mf289f-celllock/modem.sh
+sed -i '/^\. .*bands\.sh"/a . /fake-modem.sh' /usr/libexec/mf289f-celllock/worker
+sys=/tmp/test-sys
+. /usb-fixture.sh
+make_usb "$sys/devices/2-1" cdc-wdm3 wwan3 6
+make_mux wwan3 rmnet4
+uci set network.mobile_WAN=interface
+uci set network.mobile_WAN.proto=qmi
+uci set network.mobile_WAN.device=/dev/cdc-wdm3
+uci set network.spare=interface
+uci set network.spare.proto=qmi
+uci set network.spare.device=/dev/cdc-wdm3
+uci commit network
+touch /tmp/pending
 rm -f /tmp/down
 echo 00 > /tmp/simcell
 echo c100088820000000 > /tmp/simmask
 echo TEST_B06 > /tmp/simfw
 "$service" start
 sleep 1
+check reason multiple_qmi
+if "$cli" select '../invalid'; then exit 1; fi
+"$cli" select mobile_WAN
+check reason network_pending
+check interface mobile_WAN
+test ! -e /tmp/unsafe_read
+test ! -e /tmp/cycles
+rm /tmp/pending
 check reason untested
 check firmware TEST_B06
+check qmi /dev/cdc-wdm3
+check atPort /dev/ttyUSB7
+check netDevice wwan3
+check l3Device rmnet4
+"$cli" select mobile_WAN /dev/ttyUSB7
+check preferredPort /dev/ttyUSB7
+test "$(uci -q get mf289f_celllock.modem.interface)" = mobile_WAN
+test "$(uci -q get mf289f_celllock.modem.at_port)" = /dev/ttyUSB7
+uci set network.spare.disabled=1
+uci commit network
+network_before=$(uci show network)
+"$cli" select -
+check preferredInterface ""
+test -z "$(uci -q get mf289f_celllock.modem.interface || :)"
+test -z "$(uci -q get mf289f_celllock.modem.at_port || :)"
+check reason untested
 if "$cli" test 100 110 2>/tmp/warning; then exit 1; fi
 grep -q 'allow-firmware' /tmp/warning
 test "$(cat /tmp/simcell)" = 00
@@ -99,6 +137,7 @@ test "$(cat /tmp/simcell)" = 00
 check canExtend true
 "$cli" test 100 110 --band 3
 check phase trial
+test "$(head -n 2 /tmp/cycles)" = "$(printf 'ifdown mobile_WAN\nifup mobile_WAN')"
 check activeMask 00000020880800c5
 check savedMask 00000020880800c1
 "$cli" confirm
@@ -120,6 +159,7 @@ check activeMask 00000020880800c5
 "$cli" unlock
 check managed false
 check notice cleared
+check phase ready
 test "$(cat /tmp/simcell)" = 00
 test "$(cat /tmp/simmask)" = c100088820000000
 echo BD_VDFDEMF289F1V1.0.0B05 > /tmp/simfw
@@ -136,7 +176,10 @@ check online true
 check phase trial
 sleep 32
 check notice expired
+check phase ready
 test "$(cat /tmp/simcell)" = 00
 test "$(cat /tmp/simmask)" = c100088820000000
+test "$(uci show network)" = "$network_before"
+test ! -e /tmp/unsafe_read
 "$cli" events | jsonfilter -e '@.events[*].code'
 ROUTER

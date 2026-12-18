@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 endif
 
 PKG_NAME:=luci-app-mf289f-celllock
-PKG_VERSION:=0.2.2
+PKG_VERSION:=0.2.3
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 PKG_BUILD_DEPENDS:=luci-base/host
@@ -30,7 +30,13 @@ define Build/Compile
 	po2lmo ./po/de/mf289f-celllock.po $(PKG_BUILD_DIR)/mf289f-celllock.de.lmo
 endef
 
+define Package/luci-app-mf289f-celllock/conffiles
+/etc/config/mf289f_celllock
+endef
+
 define Package/luci-app-mf289f-celllock/install
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_DATA) ./root/etc/config/mf289f_celllock $(1)/etc/config/
 	$(INSTALL_DIR) $(1)/etc/init.d $(1)/usr/sbin $(1)/usr/libexec/mf289f-celllock $(1)/usr/libexec/rpcd
 	$(INSTALL_BIN) ./root/etc/init.d/mf289f-cell-ui $(1)/etc/init.d/
 	$(INSTALL_BIN) ./root/usr/sbin/mf289f-cell-ui $(1)/usr/sbin/

@@ -4,7 +4,7 @@ Choose your primary LTE cell in LuCI or over SSH while keeping carrier aggregati
 
 ## Tested on
 
-MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) named `lte` (both plain raw-ip `wwan0` and QMAP `rmnet0`).
+MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) using raw IP or QMAP. The interface can have any name.
 
 For other modem versions, select **Use anyway** in LuCI or run `mf289f-cell-ui allow-firmware` over SSH. Automatic recovery may fail on untested firmware.
 
@@ -25,6 +25,14 @@ Run as root over SSH. This verifies the installer and adds a signed feed whose k
 3. Click **Test lock**. Once internet access returns, you have **30 seconds** to keep the cell. Otherwise the router restores the previous selection.
 
 Use **Unlock** before uninstalling. A lock can survive a modem reboot.
+
+### Modem connection
+
+The app matches the OpenWrt QMI interface, USB control device, AT port and data link automatically. Keep your existing interface name and network settings. The app needs the MF289F modem in QMI mode. MBIM and ModemManager connections are unsupported.
+
+Open **Modem connection** to see what the app found. If more than one interface matches, select one and click **Save selection**. Leave the AT port on **Automatic** unless you need another port on that modem. Other profiles on the same modem must be idle. If a saved choice disappears, switch back to **Automatic** and save again.
+
+Over SSH, `mf289f-cell-ui status` shows the detected devices, available choices and any reason for pausing. Use `mf289f-cell-ui select wan` to select an interface, `mf289f-cell-ui select wan /dev/ttyUSB7` to also pin a detected AT port, or `mf289f-cell-ui select -` to reset both. These settings only affect the cell lock app.
 
 ## Carrier aggregation note
 

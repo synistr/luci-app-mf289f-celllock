@@ -17,6 +17,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          bash tests/discovery.sh
           bash tests/backend.sh
           node --check htdocs/luci-static/resources/view/network/mf289f-celllock.js
           scripts/tools.sh

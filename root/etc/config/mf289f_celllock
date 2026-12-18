@@ -1,0 +1,2 @@
+# Leave interface and at_port unset for automatic detection.
+config modem 'modem'

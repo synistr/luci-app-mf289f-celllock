@@ -11,6 +11,7 @@ function method(name, params) {
 const status = method('status', []);
 const getEvents = method('events', []);
 const commands = {
+	configure: method('configure', [ 'generation', 'interface', 'atPort' ]),
 	allow: method('allow', [ 'generation' ]),
 	test: method('test', [ 'generation', 'earfcn', 'pci', 'extraBand' ]),
 	confirm: method('confirm', [ 'generation' ]),
@@ -23,7 +24,22 @@ const commands = {
 const messages = {
 	starting: _('Reading the modem…'),
 	stopped: _('The cell lock service is stopped. Start it under System → Startup.'),
-	unsupported: _('Check the MF289F modem and QMI interface “lte” on /dev/cdc-wdm0.'),
+	unsupported: _('This app requires a ZTE MF289F router.'),
+	no_qmi: _('No enabled QMI interface found. Check the protocol under Network → Interfaces. Any interface name works.'),
+	no_control: _('The QMI control device is missing. Check the modem device in the interface settings.'),
+	wrong_modem: _('Cannot verify the MF289F modem. Check the USB model and QMI driver.'),
+	multiple_qmi: _('Several QMI interfaces match. Select one under Modem connection.'),
+	shared_modem: _('Another interface may be using the same modem. Check the other QMI profiles under Network → Interfaces.'),
+	missing_interface: _('The selected QMI interface is unavailable. Check Modem connection or switch back to automatic detection.'),
+	modem_changed: _('The modem no longer matches the saved lock. Recovery will wait for the original USB device.'),
+	no_netdev: _('Cannot identify the network device for this QMI port. Check the QMI driver.'),
+	no_at: _('No AT port found on the QMI modem. Check the USB serial driver.'),
+	missing_port: _('The selected AT port is unavailable on this modem. Check Modem connection.'),
+	invalid_selection: _('Invalid modem settings. Save automatic detection under Modem connection.'),
+	network_unavailable: _('Waiting for OpenWrt to report the QMI interface status.'),
+	network_pending: _('OpenWrt is changing the LTE connection. Modem access will resume automatically.'),
+	wrong_link: _('The active data device does not match the QMI modem. Check the interface settings.'),
+	selection_failed: _('Could not save the selection. Check the available interfaces and ports.'),
 	unidentified: _('Cannot read the modem firmware version.'),
 	untested: _('Untested modem firmware. Automatic recovery may fail.'),
 	unreadable: _('Cannot read a supported cell list. Check the QMI connection.'),
@@ -153,12 +169,64 @@ return view.extend({
 		const restore = button(_('Restore previous selection'), 'cbi-button-reset', () => submit('restore'));
 		let state = {}, pending = false, queued = false, error = '', lastBands = '', serial = 0;
 
+		const network = E('select', { 'class': 'cbi-input-select', 'id': 'cell-interface' });
+		const port = E('select', { 'class': 'cbi-input-select', 'id': 'cell-port' });
+		const deviceTitle = E('summary');
+		const detected = E('p', { 'class': 'cl-foot' });
+		const apply = button(_('Save selection'), 'cbi-button-action', () => {
+			if (!apply.disabled) submit('configure', state.generation, [ network.value, port.value ]);
+		});
+		const selection = E('div', { 'class': 'cl-fields cl-selection' }, [
+			E('label', { 'for': 'cell-interface' }, [ _('QMI interface'), network ]),
+			E('label', { 'for': 'cell-port' }, [ _('AT port'), port ]), apply
+		]);
+		const connection = E('details', { 'class': 'cl-connection' }, [ deviceTitle, detected, selection ]);
+		let deviceKey;
+
+		function fillSelect(input, names, current) {
+			input.replaceChildren(E('option', { value: '-' }, _('Automatic')),
+				...(names || []).map(name => E('option', { value: name }, name)));
+			input.value = current || '-';
+			if (!input.value) input.value = '-';
+		}
+
+		function updateSelection() {
+			const disabled = !writable || pending || queued || state.reason === 'storage' ||
+				![ 'ready', 'blocked', 'recovery' ].includes(state.phase);
+			network.disabled = disabled;
+			port.disabled = disabled || !state.atPorts?.length ||
+				(network.value !== '-' && network.value !== state.interface);
+			apply.disabled = disabled || (network.value === (state.preferredInterface || '-') &&
+				port.value === (state.preferredPort || '-') && state.reason !== 'invalid_selection');
+		}
+
+		network.addEventListener('change', () => { port.value = '-'; updateSelection(); });
+		port.addEventListener('change', updateSelection);
+
+		function showConnection() {
+			const choices = JSON.stringify([state.interfaces, state.atPorts, state.preferredInterface, state.preferredPort]);
+			connection.hidden = !state.interfaces?.length && !state.preferredInterface && !state.preferredPort &&
+				state.reason !== 'invalid_selection';
+			deviceTitle.textContent = [ _('Modem connection'), state.interface, state.l3Device || state.netDevice ]
+				.filter(Boolean).join(' · ');
+			detected.textContent = [ state.qmi, state.atPort, state.firmware ].filter(Boolean).join(' · ');
+			detected.hidden = !detected.textContent;
+			selection.hidden = !writable;
+			if (deviceKey === choices) return;
+			deviceKey = choices;
+			fillSelect(network, state.interfaces, state.preferredInterface);
+			fillSelect(port, state.atPorts, state.preferredPort);
+			if ([ 'multiple_qmi', 'missing_interface', 'missing_port', 'invalid_selection' ].includes(state.reason))
+				connection.open = true;
+		}
+
 		function fastRefreshAvailable() {
 			return !!(state.managed && state.extraBand && state.canExtend &&
 				state.activeMask && state.savedMask && state.activeMask !== state.savedMask);
 		}
 
 		function updateForm() {
+			updateSelection();
 			allow.disabled = !writable || pending || queued || allow.hidden;
 			const locked = !writable || pending || queued || state.phase !== 'ready' || !!state.reason;
 			const same = state.lock && state.lock.earfcn === +freq.value && state.lock.pci === +pci.value;
@@ -299,6 +367,7 @@ return view.extend({
 
 		function paint(data) {
 			state = data.state || {};
+			showConnection();
 			const p = state.phase;
 			const choices = (state.bandPlan || []).filter(b => b.saved === false).map(b => b.band);
 			if (state.extraBand && !choices.includes(state.extraBand)) choices.push(state.extraBand);
@@ -326,7 +395,7 @@ return view.extend({
 			queued = !!data.queued || stale;
 			const cells = state.carriers || [];
 			current.textContent = state.serving ? pair(state.serving) : '—';
-			lock.textContent = !p || [ 'unsupported', 'unidentified', 'unreadable', 'storage' ].includes(state.reason)
+			lock.textContent = !p || (state.reason && !state.lock && ![ 'legacy', 'untested' ].includes(state.reason))
 				? '—' : pair(state.lock);
 			width.textContent = cells.length
 				? (cells.length === 1 ? '1' : cells.length + 'CA') + ' · ' +
@@ -342,7 +411,8 @@ return view.extend({
 			showBands(cells);
 			cardActions.hidden = !state.lock || changing || p === 'blocked' || !p || !!state.reason;
 			caNote.hidden = !state.lock || !p;
-			const code = data.error || error || state.reason || (stale ? 'starting' : '') || (state.bandError && 'band_failed') || (!changing && state.notice);
+			const code = data.error || error || (state.notice === 'selection_failed' && state.notice) || state.reason ||
+				(stale ? 'starting' : '') || (state.bandError && 'band_failed') || (!changing && state.notice);
 			message.hidden = !code && !(!changing && data.queued);
 			note.textContent = code ? messages[code] || messages.rpc : _('Request queued…');
 			if (code === 'untested') note.textContent = state.firmware + ' · ' + messages.untested;
@@ -407,7 +477,7 @@ return view.extend({
 					metric(_('Modem lock'), lock),
 					metric(_('Active carriers'), width, caDrop)
 				]),
-				bands, cardActions, masks, caNote
+				bands, cardActions, masks, connection, caNote
 			]),
 			message, monitor, autoRefreshBox, inputs, trial, log
 		]);
