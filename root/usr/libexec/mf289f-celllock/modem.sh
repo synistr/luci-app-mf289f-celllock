@@ -112,12 +112,49 @@ nas_pair() (
     printf '%s %s\n' "$cl" "$mask"
 )
 
-at() {
-    local path
+at_lock=/var/lock/modem-at.lock
+
+# Some AT clients do not take modem-at.lock. Check open descriptors by device
+# inode (including aliases) without requiring fuser or touching the serial line.
+port_in_use() {
+    local fd
+    for fd in /proc/[0-9]*/fd/*; do
+        [[ $fd -ef $TTY ]] && return 0
+    done
+    return 1
+}
+
+at() (
+    local path reply line tag seen='' rc=0
+    exec 6>"$at_lock" || return 1
+    flock -w 5 6 || return 75
+    if port_in_use; then
+        sleep 0.2
+        port_in_use && return 75
+    fi
     path=$(readlink -f "$sys/class/tty/${TTY##*/}/device") || return 1
     [[ -n $TTY && $path == "${control%/*}/"* ]] && char_device "$TTY" && same_usb || return 1
-    flock -w 4 /var/lock/modem-at.lock timeout -k 1 5 sms_tool -d "$TTY" at "$1" | tr -d '\r'
-}
+    # -D keeps the final result code. Discard partial data on timeout or EOF,
+    # even when a caller parses stdout without checking our exit status.
+    reply=$(timeout -k 1 6 sms_tool -D -d "$TTY" at "$1" | tr -d '\r') || rc=$?
+    # A client can still open the port after our check. Discard a foreign
+    # command echo or conflicting replies, including on the write guards.
+    while read -r line; do
+        case "${line^^}" in
+            AT+*) [[ ${line^^} == "$1" ]] || return 75 ;;
+            +ZCELLINFO:*|+ZCAINFO:*|+ZNLOCKBAND:*|+CFUN:*|+CGMR:*|+CPIN:*)
+                tag=${line%%:*}
+                [[ $1 == *"$tag"* && $seen != *"$tag:"* ]] || return 75
+                seen+="$tag:" ;;
+        esac
+    done <<< "$reply"
+    case "$rc/${reply##*$'\n'}" in
+        0/OK) printf '%s\n' "$reply" ;;
+        1/ERROR|1/+CME\ ERROR:*|1/COMMAND\ NOT\ SUPPORT*) printf '%s\n' "${reply##*$'\n'}"; return 1 ;;
+        0/*|2/*|124/*|137/*) return 2 ;;
+        *) return 1 ;;
+    esac
+)
 
 # Keep the revision a single, unambiguous token in snapshots and recovery records.
 valid_firmware() {
@@ -127,7 +164,7 @@ valid_firmware() {
 
 modem_firmware() {
     local response line revision=''
-    response=$(at 'AT+CGMR') || return 1
+    response=$(at 'AT+CGMR') || return $?
     while read -r line; do
         case "$line" in ''|AT+CGMR|OK) continue ;; esac
         if [[ $line =~ ^\+CGMR:[[:space:]]*(.*)$ ]]; then line=${BASH_REMATCH[1]}; fi
@@ -148,11 +185,104 @@ legacy_active() {
     ! flock -n /var/lock/mf289f-celllock-daemon.lock true
 }
 
+# Accept only one record with the requested tag, including in compound replies.
+at_record() {
+    local line found=''
+    while read -r line; do
+        [[ $line == "$2:"* ]] || continue
+        [[ -z $found ]] || return 1
+        found=$line
+    done <<< "$1"
+    [[ -n $found ]] && printf '%s\n' "$found"
+}
+
 # B28 can appear as "Unknown Band". Compare the numeric pair, not the band label.
 serving_cell() {
-    local re='\+ZCELLINFO:[[:space:]]*[0-9]+,[[:space:]]*([0-9]+),[^,]*,[[:space:]]*([0-9]+)[[:space:]]*($|OK)'
-    [[ $1 =~ $re ]] || return 1
+    local line re='^\+ZCELLINFO:[[:space:]]*[0-9]+,[[:space:]]*([0-9]+),[^,]*,[[:space:]]*([0-9]+)$'
+    line=$(at_record "$1" +ZCELLINFO) && [[ $line =~ $re ]] || return 1
     encode "${BASH_REMATCH[2]}" "${BASH_REMATCH[1]}"
+}
+
+# Prefer one exchange on the MF289F. Remember ports that require separate
+# commands until USB re-enumeration. Never use a partial or mixed cell reply.
+declare -A split_queries=()
+sample_cell() {
+    local response='' rc=0
+    cell_status=unknown sim_status=unknown serving='' ca_raw=''
+    if [[ -z ${split_queries[$TTY]:-} ]]; then
+        response=$(at 'AT+ZCELLINFO?;+ZCAINFO?') || rc=$?
+        (( rc != 75 )) || return 75
+        if (( rc == 0 )) && serving=$(serving_cell "$response"); then
+            cell_status=ok
+            if ca_raw=$(at_record "$response" +ZCAINFO); then return 0; fi
+        fi
+        if [[ $response == ERROR || $response == 'COMMAND NOT SUPPORT'* || $cell_status == ok ]]; then
+            split_queries[$TTY]=1
+        fi
+    fi
+    if [[ $cell_status != ok ]]; then
+        rc=0
+        response=$(at 'AT+ZCELLINFO?') || rc=$?
+        case "$rc/$response" in
+            75/*) return 75 ;;
+            2/*) cell_status=timeout ;;
+            0/*)
+                if serving=$(serving_cell "$response"); then
+                    cell_status=ok
+                    split_queries[$TTY]=1
+                elif [[ $response =~ ^[[:space:]]*(AT\+ZCELLINFO\?[[:space:]]+)?OK$ ]]; then
+                    cell_status=empty
+                else
+                    cell_status=invalid
+                fi ;;
+            1/ERROR|1/+CME\ ERROR:*|1/COMMAND\ NOT\ SUPPORT*)
+                cell_status=error
+                read_sim_status "$response" ;;
+        esac
+    fi
+    if [[ $cell_status == ok ]] && response=$(at 'AT+ZCAINFO?'); then
+        ca_raw=$(at_record "$response" +ZCAINFO) || ca_raw=''
+    fi
+    return 0
+}
+
+# 3GPP TS 27.007, +CPIN and numeric/verbose +CME ERROR results.
+read_sim_status() {
+    local line=${1^^}
+    case "${line//[[:space:]]/}" in
+        +CPIN:READY) sim_status=ready ;;
+        +CMEERROR:10|+CMEERROR:SIMNOTINSERTED) sim_status=missing ;;
+        +CPIN:SIMPIN|+CMEERROR:11|+CMEERROR:SIMPINREQUIRED) sim_status=pin ;;
+        +CPIN:SIMPUK|+CMEERROR:12|+CMEERROR:SIMPUKREQUIRED) sim_status=puk ;;
+        +CMEERROR:14|+CMEERROR:SIMBUSY) sim_status=busy ;;
+        +CMEERROR:13|+CMEERROR:15|+CMEERROR:SIMFAILURE|+CMEERROR:SIMWRONG) sim_status=failure ;;
+    esac
+}
+
+sim_blocked() { [[ $sim_status != ready && $sim_status != unknown ]]; }
+
+# Read-only diagnostics on a degraded connection. Only retain enums, never
+# raw registration data (which can include location and cell identifiers).
+diagnose_registration() {
+    local response line rc=0 re='^\+CEREG:[[:space:]]*[0-9]+,[[:space:]]*([0-9]+)(,|$)'
+    sim_blocked && return 0
+    response=$(at 'AT+CPIN?') || rc=$?
+    case $rc in
+        0) line=$(at_record "$response" +CPIN) || line='' ;;
+        1) line=$(at_record "$response" '+CME ERROR') || line='' ;;
+        *) return 0 ;;
+    esac
+    read_sim_status "$line"
+    sim_blocked && return 0
+    response=$(at 'AT+CEREG?') && line=$(at_record "$response" +CEREG) && [[ $line =~ $re ]] || return 0
+    case ${BASH_REMATCH[1]} in
+        0) registration=unregistered ;;
+        1) registration=home ;;
+        2) registration=searching ;;
+        3) registration=denied ;;
+        5) registration=roaming ;;
+        8) registration=emergency ;;
+    esac
 }
 
 # First record: PCI,band,TAC,EARFCN,MHz. Secondary: PCI,state,band,EARFCN,MHz.

@@ -4,7 +4,7 @@ umask 077
 run=/var/run/mf289f-cell-ui
 
 if [[ $1 == list ]]; then
-    echo '{"status":{},"events":{},"allow":{"generation":""},"test":{"generation":"","earfcn":0,"pci":0,"extraBand":0},"unlock":{"generation":""},"confirm":{"generation":""},"restore":{"generation":""},"refresh":{"generation":""},"autorefresh":{"generation":"","enabled":false},"configure":{"generation":"","interface":"","atPort":""}}'
+    echo '{"status":{},"events":{},"diagnostics":{},"allow":{"generation":""},"test":{"generation":"","earfcn":0,"pci":0,"extraBand":0},"unlock":{"generation":""},"confirm":{"generation":""},"restore":{"generation":""},"refresh":{"generation":""},"autorefresh":{"generation":"","enabled":false},"configure":{"generation":"","interface":"","atPort":""}}'
     exit
 fi
 reject() { printf '{"error":"%s"}\n' "$1"; exit 0; }
@@ -29,6 +29,13 @@ if [[ $2 == status ]]; then
 fi
 [[ -s $run/snapshot ]] || reject starting
 read -r stamp deadline phase generation data < "$run/snapshot" || reject starting
+if [[ $2 == diagnostics ]]; then
+    report=$(jsonfilter -s "$data" -e '@.diagnostics') || reject starting
+    stale=false
+    (( now - stamp <= 25 )) || stale=true
+    printf '{"stale":%s,"diagnostics":%s}\n' "$stale" "$report"
+    exit
+fi
 if [[ $2 == status ]]; then
     remaining=$((deadline > now ? deadline - now : 0))
     queued=false
@@ -51,6 +58,7 @@ case "$phase/$2" in
     blocked/allow|recovery/allow)
         [[ $(jsonfilter -s "$data" -e '@.reason') == untested ]] || reject unavailable ;;
     ready/test)
+        [[ $(jsonfilter -s "$data" -e '@.cellStatus') == ok ]] || reject unavailable
         freq=$(jsonfilter -s "$payload" -e '@.earfcn') || reject invalid
         pci=$(jsonfilter -s "$payload" -e '@.pci') || reject invalid
         extraBand=$(jsonfilter -s "$payload" -e '@.extraBand' 2>/dev/null) || extraBand=0

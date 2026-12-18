@@ -47,9 +47,54 @@ ubus() {
     printf '%s\n' "$state_up" "$fake_pending" "$fake_proto" "$data_dev"
 }
 jsonfilter() { printf '%s\n' "$2"; [[ -n $data_dev ]]; }
+(
+    # Exercise the real transport guard with a fake serial node. No writes
+    # to the host lock directory, tty devices or router configuration.
+    discover
+    TTY=$run/ttyUSB7 at_lock=$run/at.lock
+    touch "$TTY"
+    timeout() {
+        [[ $* == "-k 1 6 sms_tool -D -d $TTY at AT+ZCELLINFO?" ]] || return 42
+        touch "$run/sent"
+        printf '%s\r\n' "$answer"
+        return "$exit_code"
+    }
+    probe() {
+        local value rc=0
+        value=$(at 'AT+ZCELLINFO?') || rc=$?
+        eq "$rc/$value" "$1"
+    }
+    exit_code=0 answer=OK
+    # Another process can ignore the advisory lock and use a symlink.
+    ln -s "$TTY" "$run/alias"
+    exec 4<"$run/alias"
+    probe 75/
+    [[ ! -e $run/sent ]]
+    exec 4<&-
+    probe 0/OK
+    answer=$'AT+CGMR\r\nOK'
+    probe 75/
+    answer=$'+ZCELLINFO: 10000, 110, LTE B1, 100\r\n+ZCELLINFO: 10001, 111, LTE B1, 101\r\nOK'
+    probe 75/
+    answer='+ZCELLINFO: 10000, 110, LTE B1, 100'
+    probe 2/
+    exit_code=124
+    probe 2/
+    exit_code=1 answer='ERROR'
+    probe 1/ERROR
+    answer='+CME ERROR: 10'
+    probe '1/+CME ERROR: 10'
+)
+echo "PASS  port ownership, debug result codes, competing echoes, duplicate and partial data"
+
 at() {
     echo "$TTY $1" >> "$run/probes"
-    [[ $TTY == /dev/ttyUSB7 && $1 == 'AT+CGMR' ]] && echo "$FW"
+    [[ $TTY == /dev/ttyUSB7 ]] || return 1
+    case "$1" in
+        AT+CGMR) echo "$FW" ;;
+        'AT+ZCELLINFO?;+ZCAINFO?') printf '+ZCELLINFO: 10000, 110, LTE B1, 100\n+ZCAINFO: 110,1,42,100,20.0\nOK\n' ;;
+        *) return 1 ;;
+    esac
 }
 sync() { :; }
 clock
@@ -70,7 +115,7 @@ for profile in wan wwan LTE mobile_WAN; do
     eq "$l3" data4
 done
 eq "$(sort -u "$run/pings")" data4
-eq "$(sort -u "$run/probes")" "/dev/ttyUSB7 AT+CGMR"
+eq "$(sort -u "$run/probes")" $'/dev/ttyUSB7 AT+CGMR\n/dev/ttyUSB7 AT+ZCELLINFO?;+ZCAINFO?'
 data_dev=cell3
 reachable
 eq "$(rx_bytes)" 1024
@@ -81,6 +126,55 @@ eq "$reason/$l3" wrong_link/
 eq "$(wc -l < "$run/pings")" 5
 data_dev=data4
 echo "PASS  arbitrary QMI names and device numbers, AT association, direct and stacked data paths"
+
+(
+    # A perfectly valid firmware revision does not prove that the port can
+    # read a serving cell. Ignore an unrelated modem and honor explicit pins.
+    at() {
+        echo "$TTY $1" >> "$run/ports"
+        case "$1" in
+            AT+CGMR) printf 'AT+CGMR\n%s\nOK\n' "$FW" ;;
+            'AT+ZCELLINFO?;+ZCAINFO?')
+                if [[ $TTY == /dev/ttyUSB8 ]]; then
+                    printf '%s\n+ZCELLINFO: 10000, 110, LTE B1, 100\n+ZCAINFO: 110,1,42,100,20.0\nOK\n' "$1"
+                else echo ERROR; return 1; fi ;;
+            'AT+ZCELLINFO?') echo ERROR; return 1 ;;
+            *) return 1 ;;
+        esac
+    }
+    discover
+    identify /dev/ttyUSB7
+    eq "$TTY/$cell_status/$serving" /dev/ttyUSB8/ok/016e006400
+    eq "$(carriers "$ca_raw" "$serving")" '{"earfcn":100,"pci":110,"band":1,"mhz":20.0}'
+    : > "$run/ports"
+    identify /dev/ttyUSB8
+    eq "$(wc -l < "$run/ports")" 2
+    port_pin=/dev/ttyUSB7
+    discover
+    : > "$run/ports"
+    identify /dev/ttyUSB8
+    eq "$TTY/$cell_status/$serving/$ca_raw" /dev/ttyUSB7/error//
+    reject grep -q ttyUSB8 "$run/ports"
+    at() { return 75; }
+    reject identify
+    eq "$reason" at_busy
+    at() { return 2; }
+    reject identify
+    eq "$reason" at_timeout
+    at() { [[ $1 == AT+CGMR ]] && { echo "$FW"; return 0; }; return 75; }
+    reject identify
+    eq "$reason" at_busy
+)
+(
+    # No AT or NAS reads while the other cell lock service owns the modem.
+    legacy_active() { :; }
+    at() { touch "$run/overlap"; }
+    read_nas_pair() { touch "$run/overlap"; }
+    reject snapshot
+    eq "$reason" legacy
+    [[ ! -e $run/overlap ]]
+)
+echo "PASS  verified cell port, pinned offline fallback, busy port, timeout and early legacy guard"
 
 (
     # No real network I/O. Both protocols must follow QMAP and ignore

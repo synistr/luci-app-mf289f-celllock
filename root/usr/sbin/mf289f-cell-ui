@@ -3,13 +3,13 @@
 set -eu
 call() { ubus call mf289f.celllock "$@"; }
 usage() {
-    echo 'Usage: mf289f-cell-ui {status|events|select INTERFACE|- [AT_PORT|-]|allow-firmware|test EARFCN PCI [--band N]|confirm|restore|unlock|refresh|auto-refresh on|off}' >&2
+    echo 'Usage: mf289f-cell-ui {status|events|diagnostics|select INTERFACE|- [AT_PORT|-]|allow-firmware|test EARFCN PCI [--band N]|confirm|restore|unlock|refresh|auto-refresh on|off}' >&2
     exit 2
 }
 action=${1:-status}
 extra=''
 case "$action" in
-    status|events) call "$action"; exit ;;
+    status|events|diagnostics) call "$action"; exit ;;
     select)
         (( $# == 2 || $# == 3 )) || usage
         . /usr/libexec/mf289f-celllock/device.sh
@@ -40,7 +40,7 @@ case "$action" in
     *) usage ;;
 esac
 # An idle reader sleeps until status requests a fresh snapshot.
-for attempt in {1..15}; do
+for _ in {1..15}; do
     data=$(call status)
     age=$(jsonfilter -s "$data" -e '@.age') || age=''
     [[ -n $age && $age -le 15 ]] && break

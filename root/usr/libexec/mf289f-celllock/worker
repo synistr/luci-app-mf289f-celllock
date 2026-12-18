@@ -12,8 +12,11 @@ journal=/etc/mf289f-cell-ui.state
 kind=idle before=00 target=00 prior=0 policy=- previous_policy=-
 trial_iface='' trial_device='' setup_timeout=0
 phase=starting notice='' reason='' current='' serving='' carriers_json='' configured_carriers_json='' online=false
-active='' saved='' link=false responsive=false band_error=false pending_lte=false offered_refresh=''
+active='' saved='' link=false band_error=false pending_lte=false offered_refresh=''
+cell_status=unknown sim_status=unknown registration=unknown
 firmware='' allowed_fw='' allowed_usb='' auto_refresh=0
+app_version=development
+[[ ! -r $here/version ]] || read -r app_version < "$here/version"
 deadline=0 lost=0 nocamp=0 generation='' last_key='' next=0 stop=0 demand=0
 last_notice='' notice_until=0 last_reason='' retried=false retry_at=0 failures=0
 # Idle-ping & carrier-drop tracking (RAM only, zero runtime flash writes).
@@ -225,13 +228,47 @@ update_ca_track() {
 # The generation in the confirmation dialog authorizes exactly this operation.
 # An unreadable or inactive temporary mask never offers a full disconnect.
 refresh_mode() {
-    [[ $phase == ready && -z $reason && $online == true && -n $current && $current != 00 ]] || return 0
+    [[ $phase == ready && -z $reason && $online == true && -n $serving && -n $current && $current != 00 ]] || return 0
     if [[ $policy == - ]]; then
         echo reconnect
     elif [[ $kind == managed && $current == "$target" && $serving == "$target" &&
             $saved == "${policy%:*}" && $active == "$(extra_mask "$policy")" ]]; then
         echo band
     fi
+}
+
+# Build the shareable report from internal codes, counts and flags. Never
+# copy the full status, user-defined names, firmware, cell data or event log.
+diagnostics_json() {
+    local managed=$1 path=unknown revision=unknown setup=auto port=auto query=unknown lock=unknown ca=false masks=unavailable
+    if [[ $link == true ]]; then
+        if [[ $l3 == "$netdev" ]]; then path=direct; else path=stacked; fi
+    elif [[ -n $TTY && $pending_lte == false ]]; then
+        path=down
+    fi
+    if [[ -n $firmware ]]; then
+        if [[ $firmware == "$FW" && $usb_id == *:1432 ]]; then revision=tested; else revision=other; fi
+    fi
+    [[ -z $preferred_iface ]] || setup=manual
+    [[ -z $preferred_tty ]] || port=manual
+    if [[ $cell_status == ok && -n $TTY ]]; then
+        if [[ -n ${split_queries[$TTY]:-} ]]; then query=separate; else query=combined; fi
+    fi
+    if [[ -n $current && $pending_lte == false ]]; then
+        if [[ $current == 00 ]]; then lock=unlocked; else lock=locked; fi
+    fi
+    [[ -z $carriers_json ]] || ca=true
+    if [[ -n $active && -n $saved && $pending_lte == false ]]; then
+        if [[ $active == "$saved" ]]; then masks=equal; else masks=different; fi
+    fi
+    printf '"diagnostics":{"version":"%s","phase":"%s","reason":"%s","notice":"%s","managed":%s,' \
+        "$app_version" "$phase" "$reason" "$notice" "$managed"
+    printf '"qmiCandidates":%d,"atCandidates":%d,"interfaceMode":"%s","portMode":"%s","firmwareClass":"%s",' \
+        "${#interfaces[@]}" "${#ports[@]}" "$setup" "$port" "$revision"
+    printf '"dataPath":"%s","online":%s,"cellStatus":"%s","queryMode":"%s","carrierData":%s,' \
+        "$path" "$online" "$cell_status" "$query" "$ca"
+    printf '"simStatus":"%s","registration":"%s","lockState":"%s","bandMasks":"%s","bandError":%s},' \
+        "$sim_status" "$registration" "$lock" "$masks" "$band_error"
 }
 
 publish() {
@@ -262,6 +299,8 @@ publish() {
         printf '{"phase":"%s","generation":"%s","reason":"%s","notice":"%s","online":%s,"managed":%s,' \
             "$phase" "$generation" "$reason" "$notice" "$online" "$managed"
         device_json
+        diagnostics_json "$managed"
+        printf '"cellStatus":"%s","simStatus":"%s","registration":"%s",' "$cell_status" "$sim_status" "$registration"
         printf '"firmware":"%s","refreshMode":"%s",' "$firmware" "$offered_refresh"
         printf '"lock":%s,"serving":%s,"target":%s,"previous":%s,"carriers":[%s],' \
             "$(cell_json "$current")" "$(cell_json "$serving")" "$(cell_json "$target")" \
@@ -279,12 +318,14 @@ read_nas_pair() (
 )
 
 snapshot() {
-    local response ca_raw pair prev_online=$online cur_rx previous_device previous_port=$TTY previous_l3=$l3
+    local ca_raw='' pair prev_online=$online cur_rx previous_device previous_port=$TTY previous_l3=$l3
     previous_device=$(binding '')
-    reason='' firmware='' serving='' carriers_json='' configured_carriers_json='' online=false responsive=false link=false pending_lte=false rx_flow=false
+    reason='' firmware='' serving='' carriers_json='' configured_carriers_json='' online=false link=false pending_lte=false rx_flow=false
+    cell_status=unknown sim_status=unknown registration=unknown
     if ! discover; then current='' active='' saved='' setup_timeout=0; return 1; fi
     if [[ $(binding '') != "$previous_device" ]]; then
         current='' active='' saved='' last_rx='' last_ping=0 previous_port='' band_unhealthy_since=0
+        split_queries=()
         reset_ca_track
     fi
     # This applies to cold starts too. Do not monitor a lock or use NAS while
@@ -304,13 +345,11 @@ snapshot() {
     fi
     setup_timeout=0
     current='' active='' saved=''
+    if legacy_active; then reason=legacy; return 1; fi
     identify "$previous_port" || return 1
-    response=$(at 'AT+ZCELLINFO?') || :
-    [[ $response == *+ZCELLINFO:* || $response == *OK* || $response == *ERROR* ]] && responsive=true
-    serving=$(serving_cell "$response") || serving=''
-    ca_raw=$(at 'AT+ZCAINFO?') || ca_raw=''
     carriers_json=$(carriers "$ca_raw" "$serving")
     configured_carriers_json=$(carriers "$ca_raw" "$serving" configured)
+    case $cell_status in empty|error|invalid) diagnose_registration ;; esac
     if pair=$(read_nas_pair); then
         read -r current active <<<"$pair"
     else
@@ -318,7 +357,6 @@ snapshot() {
         return 1
     fi
     saved=$(saved_mask) || saved=''
-    if legacy_active; then reason=legacy; return 1; fi
     firmware_allowed || { reason=untested; return 1; }
     if [[ $link == true ]]; then
         if [[ $l3 != "$previous_l3" ]]; then last_rx='' last_ping=0; fi
@@ -339,6 +377,9 @@ snapshot() {
         last_rx=$cur_rx
     else
         last_rx=''
+    fi
+    if [[ -n $serving && $online != true ]]; then
+        diagnose_registration
     fi
     return 0
 }
@@ -430,6 +471,7 @@ clear_lock() {
 start_trial() {
     local proposed=$1 band=$2 own=0 mask=- primary
     [[ $online == true ]] || { notice=no_internet; return; }
+    [[ -n $serving ]] && ! sim_blocked || { notice=unavailable; return; }
     primary=$(primary_band "$proposed") || { notice=unsupported_band; return; }
     if valid_mask "$saved" && ! has_band "$saved" "$primary"; then notice=band_blocked; return; fi
     if [[ $band != 0 ]]; then
@@ -526,7 +568,7 @@ evaluate_trial() {
                 phase=trial deadline=$((now + 30))
                 event connected
             fi
-        elif [[ -z $reason && $pending_lte != true && $responsive == true && $serving != "$target" ]] &&
+        elif [[ -z $reason && $pending_lte != true && ( $cell_status == ok || $cell_status == empty ) && $serving != "$target" ]] &&
             (( now >= deadline - 30 )); then
             notice=failed
             recover
@@ -571,6 +613,11 @@ monitor_lock() {
         notice=changed
         return
     fi
+    # Silence, incomplete data and SIM faults cannot establish an LTE outage.
+    if [[ $cell_status == timeout || $cell_status == unknown || $cell_status == invalid ]] || sim_blocked; then
+        lost=0 nocamp=0 band_unhealthy_since=0
+        return
+    fi
     # A substantial RX increase on the target cell defers destructive recovery.
     # It never authorizes a trial, a confirmation or a new band write.
     if [[ $online != true && $serving == "$target" && $rx_flow == true ]]; then
@@ -590,10 +637,12 @@ monitor_lock() {
         maybe_auto_refresh
         return
     fi
-    # Cold boot and a silent modem are not evidence of an unusable cell.
-    if (( now < 90 )) || [[ $responsive != true ]]; then lost=0 nocamp=0; return; fi
+    if (( now < 90 )); then lost=0 nocamp=0; return; fi
     if (( lost == 0 )); then lost=$now; event offline; fi
-    if [[ $serving == "$target" ]]; then
+    # ERROR proves the modem responded, but says nothing about the serving
+    # cell. Only the longer data outage timer applies in that case.
+    if [[ $serving == "$target" || $cell_status == error ||
+          ( -z $serving && ( $registration == home || $registration == roaming ) ) ]]; then
         nocamp=0
     elif (( nocamp == 0 )); then
         nocamp=$now
