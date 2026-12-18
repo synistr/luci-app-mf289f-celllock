@@ -6,6 +6,9 @@ msgstr ""
 msgid "A single-cell lock suppresses neighbor measurements (A3/A4/A5) in the modem. Secondary carriers only attach when the tower configures them on connection setup."
 msgstr "Eine Einzelzell-Sperre unterdrückt im Modem Nachbarmessungen (A3/A4/A5). Zusatzträger kommen nur hinzu, wenn der Mast sie beim Verbindungsaufbau blind zuweist."
 
+msgid "AT port"
+msgstr "AT-Port"
+
 msgid "Active carriers"
 msgstr "Aktive Träger"
 
@@ -14,6 +17,9 @@ msgstr "Aktive Maske"
 
 msgid "After the internet check passes, you have 30 seconds to keep the cell. Otherwise the router restores the previous selection automatically."
 msgstr "Sobald der Internettest gelingt, hast du 30 Sekunden zum Bestätigen. Sonst stellt der Router automatisch die vorherige Auswahl wieder her."
+
+msgid "Another interface may be using the same modem. Check the other QMI profiles under Network → Interfaces."
+msgstr "Eine andere Schnittstelle verwendet möglicherweise dasselbe Modem. Prüfe die weiteren QMI-Profile unter Netzwerk → Schnittstellen."
 
 msgid "Another request is in progress."
 msgstr "Eine andere Anfrage läuft bereits."
@@ -54,6 +60,9 @@ msgstr "B%d wird für diese Zelle vorübergehend freigegeben."
 msgid "Cancel"
 msgstr "Abbrechen"
 
+msgid "Cannot identify the network device for this QMI port. Check the QMI driver."
+msgstr "Das Netzwerkgerät des QMI-Ports ist nicht eindeutig. Prüfe den QMI-Treiber."
+
 msgid "Cannot read a supported cell list. Check the QMI connection."
 msgstr "Die Zellliste ist nicht lesbar oder wird nicht unterstützt. Prüfe die QMI-Verbindung."
 
@@ -62,6 +71,9 @@ msgstr "Die Daten zur Wiederherstellung sind nicht lesbar oder lassen sich nicht
 
 msgid "Cannot read the modem firmware version."
 msgstr "Die Firmwareversion des Modems lässt sich nicht auslesen."
+
+msgid "Cannot verify the MF289F modem. Check the USB model and QMI driver."
+msgstr "Das MF289F-Modem lässt sich nicht bestätigen. Prüfe USB-Modell und QMI-Treiber."
 
 msgid "Carrier refresh completed."
 msgstr "Träger erfolgreich neu angefordert."
@@ -81,9 +93,6 @@ msgstr "Zelltest gestartet"
 msgid "Check both numbers."
 msgstr "Prüfe beide Zahlen."
 
-msgid "Check the MF289F modem and QMI interface “lte” on /dev/cdc-wdm0."
-msgstr "Prüfe das MF289F-Modem und die QMI-Schnittstelle „lte“ an /dev/cdc-wdm0."
-
 msgid "Check your connection now. Without confirmation the router returns to %s."
 msgstr "Prüfe jetzt die Verbindung. Ohne Bestätigung kehrt der Router zur vorherigen Auswahl zurück (%s)."
 
@@ -98,6 +107,9 @@ msgstr "Die Bestätigungsfrist ist abgelaufen. Die vorherige Auswahl wurde wiede
 
 msgid "Could not refresh carriers. Check the LTE connection."
 msgstr "Träger ließen sich nicht neu anfordern. Prüfe die LTE-Verbindung."
+
+msgid "Could not save the selection. Check the available interfaces and ports."
+msgstr "Auswahl konnte nicht gespeichert werden. Prüfe die verfügbaren Schnittstellen und Ports."
 
 msgid "Could not verify the temporary band. Check both band masks."
 msgstr "Die vorübergehende Bandfreigabe ließ sich nicht bestätigen. Prüfe beide Bandmasken."
@@ -119,6 +131,9 @@ msgstr "Internettest erfolgreich · Warte auf Bestätigung"
 
 msgid "Internet unavailable for 180 seconds"
 msgstr "Seit 180 Sekunden kein Internet"
+
+msgid "Invalid modem settings. Save automatic detection under Modem connection."
+msgstr "Ungültige Modemeinstellungen. Speichere die automatische Erkennung unter Modemverbindung."
 
 msgid "Keep this cell"
 msgstr "Zelle beibehalten"
@@ -153,8 +168,17 @@ msgstr "%s fehlt (zuvor %dCA)"
 msgid "Modem checks resumed"
 msgstr "Modemprüfung fortgesetzt"
 
+msgid "Modem connection"
+msgstr "Modemverbindung"
+
 msgid "Modem lock"
 msgstr "Zellsperre"
+
+msgid "No AT port found on the QMI modem. Check the USB serial driver."
+msgstr "Am QMI-Modem wurde kein AT-Port gefunden. Prüfe den seriellen USB-Treiber."
+
+msgid "No enabled QMI interface found. Check the protocol under Network → Interfaces. Any interface name works."
+msgstr "Keine aktivierte QMI-Schnittstelle gefunden. Prüfe das Protokoll unter Netzwerk → Schnittstellen. Der Name ist frei wählbar."
 
 msgid "No events yet."
 msgstr "Noch keine Ereignisse."
@@ -165,6 +189,9 @@ msgstr "Der Dienst antwortet nicht. Prüfe die Verbindung und die LuCI-Berechtig
 msgid "None"
 msgstr "Keines"
 
+msgid "OpenWrt is changing the LTE connection. Modem access will resume automatically."
+msgstr "OpenWrt ändert die LTE-Verbindung. Der Modemzugriff wird automatisch fortgesetzt."
+
 msgid "Previous band mask restored"
 msgstr "Vorherige Bandmaske wiederhergestellt"
 
@@ -174,6 +201,9 @@ msgstr "Vorherige Auswahl wiederhergestellt."
 msgctxt "mf289f-celllock"
 msgid "Primary"
 msgstr "Hauptträger"
+
+msgid "QMI interface"
+msgstr "QMI-Schnittstelle"
 
 msgid "Reading the modem…"
 msgstr "Modem wird ausgelesen…"
@@ -205,6 +235,9 @@ msgstr "Zellauswahl wird wiederhergestellt…"
 msgid "Retrying LTE connection"
 msgstr "Erneuter LTE-Verbindungsversuch"
 
+msgid "Save selection"
+msgstr "Auswahl speichern"
+
 msgid "Saved mask"
 msgstr "Gespeicherte Maske"
 
@@ -230,6 +263,9 @@ msgstr "Dienst gestoppt"
 msgid "Serving cell"
 msgstr "Aktuelle Hauptzelle"
 
+msgid "Several QMI interfaces match. Select one under Modem connection."
+msgstr "Mehrere QMI-Schnittstellen passen. Wähle eine unter Modemverbindung aus."
+
 msgid "Start test"
 msgstr "Test starten"
 
@@ -251,8 +287,14 @@ msgstr "Sperre testen"
 msgid "Test this cell?"
 msgstr "Diese Zelle testen?"
 
+msgid "The QMI control device is missing. Check the modem device in the interface settings."
+msgstr "Das QMI-Steuergerät fehlt. Prüfe das Modemgerät in den Schnittstelleneinstellungen."
+
 msgid "The active and saved masks must match first."
 msgstr "Aktive und gespeicherte Maske müssen zunächst übereinstimmen."
+
+msgid "The active data device does not match the QMI modem. Check the interface settings."
+msgstr "Das aktive Datengerät passt nicht zum QMI-Modem. Prüfe die Schnittstelleneinstellungen."
 
 msgid "The cell lock service is stopped. Start it under System → Startup."
 msgstr "Der Dienst für die Zellsperre ist gestoppt. Starte ihn unter System → Systemstart."
@@ -263,6 +305,9 @@ msgstr "Der bestehende Dienst mf289f-celllock steuert das Modem. Solange er läu
 msgid "The extra band is allowed only while locked. Saved bands stay unchanged."
 msgstr "Das Zusatzband ist nur bei aktiver Sperre freigegeben. Die gespeicherten Bänder bleiben erhalten."
 
+msgid "The modem no longer matches the saved lock. Recovery will wait for the original USB device."
+msgstr "Das Modem passt nicht mehr zur gespeicherten Sperre. Die Wiederherstellung wartet auf das ursprüngliche USB-Gerät."
+
 msgid "The modem state changed. Check the current values before trying again."
 msgstr "Der Modemstatus hat sich geändert. Prüfe vor dem nächsten Versuch die aktuellen Werte."
 
@@ -271,6 +316,12 @@ msgstr "Das Modem wechselt zur automatischen Zellwahl."
 
 msgid "The saved band mask excludes this primary cell."
 msgstr "Die gespeicherte Bandmaske schließt diese Hauptzelle aus."
+
+msgid "The selected AT port is unavailable on this modem. Check Modem connection."
+msgstr "Der gewählte AT-Port fehlt an diesem Modem. Prüfe die Modemverbindung."
+
+msgid "The selected QMI interface is unavailable. Check Modem connection or switch back to automatic detection."
+msgstr "Die gewählte QMI-Schnittstelle fehlt. Prüfe die Modemverbindung oder wähle wieder die automatische Erkennung."
 
 msgid "The service released the lock to restore internet access."
 msgstr "Der Dienst hat die Sperre aufgehoben, um den Internetzugang wiederherzustellen."
@@ -283,6 +334,9 @@ msgstr "Diese EARFCN liegt außerhalb der unterstützten Hauptbänder."
 
 msgid "This action is unavailable in the current state."
 msgstr "Diese Aktion ist derzeit nicht verfügbar."
+
+msgid "This app requires a ZTE MF289F router."
+msgstr "Diese App benötigt einen ZTE MF289F."
 
 msgid "This cell is already locked."
 msgstr "Die Sperre für diese Zelle ist bereits aktiv."
@@ -301,6 +355,9 @@ msgstr "Vorhandene Sperre ohne LTE-Neuverbindung übernehmen."
 
 msgid "Use whole numbers. EARFCN is 0–65535 and PCI is 0–503."
 msgstr "Verwende ganze Zahlen. Für EARFCN gilt 0–65535 und für PCI 0–503."
+
+msgid "Waiting for OpenWrt to report the QMI interface status."
+msgstr "Warte auf den Status der QMI-Schnittstelle von OpenWrt."
 
 msgid "You have read-only access."
 msgstr "Du hast nur Leserechte."

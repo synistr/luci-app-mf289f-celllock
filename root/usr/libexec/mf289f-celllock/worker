@@ -3,6 +3,7 @@
 set -u -o pipefail
 umask 077
 here=$(dirname "${BASH_SOURCE[0]}")
+. "$here/device.sh"
 . "$here/modem.sh"
 . "$here/bands.sh"
 
@@ -11,7 +12,7 @@ journal=/etc/mf289f-cell-ui.state
 kind=idle before=00 target=00 prior=0 policy=- previous_policy=-
 phase=starting notice='' reason='' current='' serving='' carriers_json='' configured_carriers_json='' online=false
 active='' saved='' link=false responsive=false band_error=false pending_lte=false
-firmware='' allowed_fw='' auto_refresh=0
+firmware='' allowed_fw='' allowed_usb='' auto_refresh=0
 deadline=0 lost=0 nocamp=0 generation='' last_key='' next=0 stop=0 demand=0
 last_notice='' notice_until=0 last_reason='' retried=false retry_at=0 failures=0
 # Idle-ping & carrier-drop tracking (RAM only, zero runtime flash writes).
@@ -50,13 +51,15 @@ save_record() {
     local mode=$1 old=$2 new=$3 owner=$4 mask=${5:--} previous=${6:--} opts=''
     if [[ $mode == idle ]]; then
         rm -f "$journal" || return 1
-        auto_refresh=0
+        auto_refresh=0 owner_usb=''
     else
         [[ $mask != - ]] || auto_refresh=0
+        if [[ -n $usb_id ]]; then opts+=" usb=$usb_id"; fi
         if [[ $firmware != "$FW" ]] && firmware_allowed; then opts+=" fw=$firmware"; fi
         if (( auto_refresh == 1 )) && [[ $mask != - ]]; then opts+=" ar=1"; fi
         printf '%s %s %s %s %s %s%s\n' "$mode" "$old" "$new" "$owner" "$mask" "$previous" "$opts" > "$journal.new" &&
             mv -f "$journal.new" "$journal" || return 1
+        owner_usb=$usb_id
     fi
     sync
     kind=$mode before=$old target=$new prior=$owner policy=$mask previous_policy=$previous
@@ -64,7 +67,7 @@ save_record() {
 
 load_record() {
     [[ -e $journal ]] || return 0
-    local mode old new owner mask previous rest tok grant='' ar=0 seen_fw=0 seen_ar=0
+    local mode old new owner mask previous rest tok grant='' port='' ar=0 seen_fw=0 seen_ar=0
     read -r mode old new owner mask previous rest < "$journal" &&
         [[ $mode =~ ^(trial|managed|clear)$ && $owner =~ ^[01]$ ]] &&
         valid_list "$old" && valid_list "$new" && [[ $new != 00 ]] || return 1
@@ -79,6 +82,9 @@ load_record() {
     fi
     for tok in $rest; do
         case "$tok" in
+            usb=*)
+                [[ -z $port && ${tok#usb=} =~ ^[0-9]+-[0-9.]+:19d2:[0-9a-f]{4}$ ]] || return 1
+                port=${tok#usb=} ;;
             fw=*)
                 (( seen_fw == 0 )) && valid_firmware "${tok#fw=}" || return 1
                 grant=${tok#fw=}
@@ -90,7 +96,7 @@ load_record() {
             *) return 1 ;;
         esac
     done
-    allowed_fw=$grant
+    allowed_fw=$grant allowed_usb=$port owner_usb=$port
     auto_refresh=$ar
     kind=$mode before=$old target=$new prior=$owner policy=$mask previous_policy=$previous
 }
@@ -103,7 +109,7 @@ reset_ca_track() {
 
 # Parse band list, count, and total MHz from carriers_json.
 parse_carriers_summary() {
-    local json=$1 item band mhz count=0 sum10=0 bands=''
+    local json=$1 band mhz count=0 sum10=0 bands=''
     local -a list=()
     while [[ $json =~ \"band\":([0-9]+),\"mhz\":([0-9]+([.][0-9]+)?) ]]; do
         band=${BASH_REMATCH[1]}
@@ -149,9 +155,13 @@ ca_backoff_s() {
 
 ca_traffic_ok() {
     local cur_rx
-    cur_rx=$(rx_bytes 2>/dev/null) || return 0
-    [[ $cur_rx =~ ^[0-9]+$ && $ca_rx_start =~ ^[0-9]+$ ]] || return 0
-    (( cur_rx >= ca_rx_start && cur_rx - ca_rx_start >= 2097152 ))
+    cur_rx=$(rx_bytes 2>/dev/null) || return 1
+    [[ $cur_rx =~ ^[0-9]+$ ]] || return 1
+    if [[ ! $ca_rx_start =~ ^[0-9]+$ ]] || (( cur_rx < ca_rx_start )); then
+        ca_rx_start=$cur_rx
+        return 1
+    fi
+    (( cur_rx - ca_rx_start >= 2097152 ))
 }
 
 update_ca_track() {
@@ -201,6 +211,7 @@ update_ca_track() {
 
 publish() {
     local key="$phase/$kind/$current/$reason/$policy/$firmware/$auto_refresh" managed=false extra=0 available=false ar_json=false
+    key+="/$(binding)/$preferred_iface/$preferred_tty/${interfaces[*]}/${ports[*]}"
     clock
     if [[ $last_reason != "$reason" ]]; then
         if [[ -n $reason ]]; then event "$reason"; else event resumed; fi
@@ -224,6 +235,7 @@ publish() {
         printf '%s %s %s %s ' "$now" "$deadline" "$phase" "$generation"
         printf '{"phase":"%s","generation":"%s","reason":"%s","notice":"%s","online":%s,"managed":%s,' \
             "$phase" "$generation" "$reason" "$notice" "$online" "$managed"
+        device_json
         printf '"firmware":"%s",' "$firmware"
         printf '"lock":%s,"serving":%s,"target":%s,"previous":%s,"carriers":[%s],' \
             "$(cell_json "$current")" "$(cell_json "$serving")" "$(cell_json "$target")" \
@@ -235,45 +247,41 @@ publish() {
     } > "$run/snapshot.new" && mv -f "$run/snapshot.new" "$run/snapshot"
 }
 
-read_nas() (
-    exec 9>/var/lock/qmi.lock || return 1
-    flock -w 4 9 && nas "$1"
-)
-
 read_nas_pair() (
     exec 9>/var/lock/qmi.lock || return 1
     flock -w 4 9 && nas_pair
 )
 
 snapshot() {
-    local response ca_raw pair prev_online=$online cur_rx
-    local prev_current=$current prev_active=$active prev_saved=$saved
+    local response ca_raw pair prev_online=$online cur_rx previous_device previous_port=$TTY
+    previous_device=$(binding '')
     reason='' firmware='' serving='' carriers_json='' configured_carriers_json='' online=false responsive=false link=false pending_lte=false
-    compatible || { current=''; active=''; saved=''; reason=unsupported; return 1; }
-    firmware=$(modem_firmware) || { current=''; active=''; saved=''; reason=unidentified; return 1; }
+    if ! discover; then current='' active='' saved=''; return 1; fi
+    if [[ $(binding '') != "$previous_device" ]]; then
+        current='' active='' saved='' last_rx='' last_ping=0 previous_port=''
+        reset_ca_track
+    fi
+    # This applies to cold starts too. Do not monitor a lock or use NAS while
+    # netifd is negotiating or we cannot verify the data path.
+    if ! network_status; then
+        if [[ $pending_lte != true ]]; then current='' active='' saved=''; fi
+        return 1
+    fi
+    current='' active='' saved=''
+    identify "$previous_port" || return 1
     response=$(at 'AT+ZCELLINFO?') || :
     [[ $response == *+ZCELLINFO:* || $response == *OK* || $response == *ERROR* ]] && responsive=true
     serving=$(serving_cell "$response") || serving=''
     ca_raw=$(at 'AT+ZCAINFO?') || ca_raw=''
     carriers_json=$(carriers "$ca_raw" "$serving")
     configured_carriers_json=$(carriers "$ca_raw" "$serving" configured)
-    lte_pending && pending_lte=true
-    link_up && link=true
-    # Never run raw /dev/cdc-wdm0 QMI reads while netifd/qmi.sh is actively negotiating QMI.
-    if [[ $pending_lte == true && -n $prev_current ]]; then
-        current=$prev_current
-        active=$prev_active
-        saved=$prev_saved
+    if pair=$(read_nas_pair); then
+        read -r current active <<<"$pair"
     else
-        current='' active='' saved=''
-        if pair=$(read_nas_pair); then
-            read -r current active <<<"$pair"
-        else
-            reason=unreadable
-            return 1
-        fi
-        saved=$(saved_mask) || saved=''
+        reason=unreadable
+        return 1
     fi
+    saved=$(saved_mask) || saved=''
     if legacy_active; then reason=legacy; return 1; fi
     firmware_allowed || { reason=untested; return 1; }
     if [[ $link == true ]]; then
@@ -301,7 +309,7 @@ resume_lte() (
         radio 1 || return 1
         wait_camp
     fi
-    link_up || timeout -k 1 10 ifup lte >/dev/null 2>&1
+    network_status && { [[ $link == true ]] || iface_up; }
 )
 
 reset_health() {
@@ -334,7 +342,8 @@ recover() {
         phase=recovery reason=conflict
         return
     fi
-    if [[ $(read_nas d700) != "$dest" ]]; then phase=recovery reason=restore_failed; return; fi
+    # snapshot already verified dest, or change_cell verified it before ifup.
+    # A second NAS read here would race the new netifd session.
     if [[ $prior == 1 ]]; then
         save_record managed 00 "$dest" 0 "$previous_policy" || { phase=recovery; reason=storage; return; }
     else
@@ -362,7 +371,7 @@ start_trial() {
     if valid_mask "$saved" && ! has_band "$saved" "$primary"; then notice=band_blocked; return; fi
     if [[ $band != 0 ]]; then
         mask="$saved:$band"
-        can_extend && valid_policy "$mask" "$proposed" || { notice=band_failed; return; }
+        if ! can_extend || ! valid_policy "$mask" "$proposed"; then notice=band_failed; return; fi
     fi
     if [[ $kind == managed ]]; then
         [[ $current == "$target" ]] || { notice=stale; return; }
@@ -560,18 +569,28 @@ evaluate() {
 
 process_request() {
     local op key freq pci band extra previous=$current proposed
-    local previous_fw=$firmware previous_reason=$reason
+    local previous_fw=$firmware previous_reason=$reason previous_device
+    previous_device=$(binding)
     read -r op key freq pci band extra < "$run/request" || return
     [[ $key == "$generation" && ${band:-0} =~ ^(0|[1-9][0-9]?)$ && -z $extra ]] || { notice=stale; return; }
     snapshot || :
     clock
     if [[ $op == restore && $kind == trial ]]; then notice=restored; recover; return; fi
+    if [[ $previous_device != "$(binding)" ]]; then notice=stale; return; fi
+    if [[ $op == configure && ( $phase == ready || $phase == blocked || $phase == recovery ) ]]; then
+        if save_selection "$freq" "$pci"; then
+            phase=starting reason='' notice=''
+        else
+            notice=selection_failed
+        fi
+        return
+    fi
     if [[ $previous_fw != "$firmware" || $previous != "$current" ]]; then notice=stale; return; fi
     if [[ $op == allow && $previous_reason == untested && $reason == untested &&
           ( $phase == blocked || $phase == recovery ) ]]; then
-        allowed_fw=$firmware
+        allowed_fw=$firmware allowed_usb=$usb_id
         if [[ $kind != idle ]] && ! save_record "$kind" "$before" "$target" "$prior" "$policy" "$previous_policy"; then
-            allowed_fw='' reason=storage
+            allowed_fw='' allowed_usb='' reason=storage
             return
         fi
         phase=starting reason='' notice=''
@@ -585,7 +604,6 @@ process_request() {
             start_trial "$proposed" "${band:-0}" ;;
         ready/unlock)
             [[ $current != 00 ]] || { notice=unavailable; return; }
-            notice=cleared
             clear_lock ;;
         ready/refresh)
             [[ $current != 00 ]] || { notice=unavailable; return; }

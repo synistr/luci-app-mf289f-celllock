@@ -6,6 +6,7 @@ Use Linux on aarch64 or x86_64 with Bash, GNU Make, a C compiler, curl, tar, Ope
 
 ```sh
 scripts/tools.sh
+bash tests/discovery.sh
 bash tests/backend.sh
 node --check htdocs/luci-static/resources/view/network/mf289f-celllock.js
 tests/feed.sh
@@ -16,7 +17,7 @@ The tools script verifies pinned SHA-256 digests before extracting apk-tools and
 
 `tests/feed.sh` builds an isolated loopback feed under `dist/feed/` and deletes its disposable private key. This replaces any previous local feed output. The installer in `dist/release.md` is for the test container only. Do not install a test key on a router.
 
-The OpenWrt integration test downloads a checksum-pinned OpenWrt 25.12.6 root filesystem and resolves dependencies from the OpenWrt indexes. It runs the installer, rpcd, procd and the CLI in a Docker container with external networking disabled. A simulated modem exercises the running worker. No router or physical modem is needed.
+The discovery tests use a synthetic USB tree to exercise renumbering, device selection and failure paths. The OpenWrt integration test downloads a checksum-pinned OpenWrt 25.12.6 root filesystem and resolves dependencies from the OpenWrt indexes. It runs the installer, UCI, rpcd, procd and the CLI in a Docker container with external networking disabled. A simulated modem exercises the running worker. No router or physical modem is needed.
 
 With Playwright for Python and Chromium installed, run `python3 tests/view.py` for the English and German views and mobile layout. Use `--screenshots` to refresh the illustrations with simulated status data.
 

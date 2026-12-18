@@ -109,7 +109,9 @@
 	.mf-cell .cl-metrics strong { margin: 0; font-size: 1em; }
 	.mf-cell .cl-fields button, .mf-cell .cl-actions button { flex: 1 0 45%; }
 }
-.mf-cell .cl-masks { margin-top: 1rem; font-size: .92em; }
+.mf-cell .cl-masks, .mf-cell .cl-connection { margin-top: 1rem; font-size: .92em; }
+.mf-cell .cl-connection { overflow-wrap: anywhere; }
+.mf-cell .cl-selection { margin-top: .65rem; }
 .mf-cell summary { cursor: pointer; font-weight: 600; }
 .mf-cell .cl-masks > div { display: flex; justify-content: space-between; gap: .5rem; margin-top: .55rem; }
 .mf-cell .cl-events { list-style: none; max-height: 18rem; overflow: auto; margin: 0; padding: 0; }

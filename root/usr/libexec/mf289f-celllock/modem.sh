@@ -1,7 +1,5 @@
 # Bash library for the integrated MF289F modem.
 # Raw NAS operations are private to the worker. Hold qmi.lock across each exchange.
-QMI=/dev/cdc-wdm0
-TTY=/dev/ttyUSB1
 FW=BD_VDFDEMF289F1V1.0.0B05
 
 valid_cell() {
@@ -74,6 +72,7 @@ nas_raw_on_cid() {
     printf -v h '01%02x000003%s000100%s%02x00%s' \
         "$((12 + ${#value}/2))" "$id" "$msg" "$((${#value}/2))" "$value"
     for ((i=0; i<${#h}; i+=2)); do frame+="\\x${h:i:2}"; done
+    same_usb && network_status || return 1
     exec 3<>"$QMI" || return 1
     printf '%b' "$frame" >&3 || { exec 3>&-; return 1; }
     for i in 1 2 3; do
@@ -88,53 +87,35 @@ nas_raw_on_cid() {
     return 1
 }
 
-nas() (
-    local msg=$1 arg=${2:-} cid
+# Each caller owns its client ID for the lifetime of one subshell. A busy
+# modem is never a reason to release IDs allocated by a different service.
+open_nas() {
+    same_usb && network_status || return 1
     cid=$(uqmi -t 2500 -d "$QMI" --get-client-id nas) || return 1
     [[ $cid =~ ^[1-9][0-9]{0,2}$ ]] && (( cid < 255 )) || return 1
-    trap 'uqmi -t 2500 -d "$QMI" --set-client-id "nas,$cid" --release-client-id nas >/dev/null 2>&1 || :' EXIT
+    trap 'same_usb && uqmi -t 2500 -d "$QMI" --set-client-id "nas,$cid" --release-client-id nas >/dev/null 2>&1 || :' EXIT
+}
+
+nas() (
+    local msg=$1 arg=${2:-} cid
+    open_nas || return 1
     nas_raw_on_cid "$cid" "$msg" "$arg"
 )
 
 # Read both 0x00D7 (cell lock) and 0x0034 (active band mask) using one NAS client ID.
 nas_pair() (
     local cid cl mask
-    cid=$(uqmi -t 2500 -d "$QMI" --get-client-id nas) || return 1
-    [[ $cid =~ ^[1-9][0-9]{0,2}$ ]] && (( cid < 255 )) || return 1
-    trap 'uqmi -t 2500 -d "$QMI" --set-client-id "nas,$cid" --release-client-id nas >/dev/null 2>&1 || :' EXIT
+    open_nas || return 1
     cl=$(nas_raw_on_cid "$cid" d700) || return 1
     mask=$(nas_raw_on_cid "$cid" 3400) || mask=''
     printf '%s %s\n' "$cl" "$mask"
 )
 
-# Called only while lte is down and qmi.lock is held. Recovers a leaked NAS CID pool.
-ensure_nas_free() {
-    local cid i
-    cid=$(uqmi -t 2000 -d "$QMI" --get-client-id nas 2>/dev/null) || cid=''
-    if [[ $cid =~ ^[1-9][0-9]{0,2}$ ]] && (( cid < 255 )); then
-        uqmi -t 2000 -d "$QMI" --set-client-id "nas,$cid" --release-client-id nas >/dev/null 2>&1 || :
-        return 0
-    fi
-    logger -t mf289f-cell-ui 'NAS client pool busy while LTE is down; releasing leaked NAS IDs 1..40'
-    for ((i=1; i<=40; i++)); do
-        uqmi -t 400 -d "$QMI" --set-client-id "nas,$i" --release-client-id nas >/dev/null 2>&1 || :
-    done
-}
-
 at() {
+    local path
+    path=$(readlink -f "$sys/class/tty/${TTY##*/}/device") || return 1
+    [[ -n $TTY && $path == "${control%/*}/"* ]] && char_device "$TTY" && same_usb || return 1
     flock -w 4 /var/lock/modem-at.lock timeout -k 1 5 sms_tool -d "$TTY" at "$1" | tr -d '\r'
-}
-
-compatible() {
-    local usb
-    usb=$(readlink -f /sys/class/usbmisc/cdc-wdm0/device/..) || return 1
-    [[ $(cat /tmp/sysinfo/board_name 2>/dev/null) == zte,mf289f &&
-       -c $QMI && -c $TTY && -n $usb &&
-       $(readlink -f /sys/class/tty/ttyUSB1/device) == "$usb"/* &&
-       $(readlink -f /sys/class/net/wwan0/device) == "$usb"/* &&
-       $(cat "$usb/idVendor") == 19d2 &&
-       $(cat "$usb/idProduct") == 1432 ]] || return 1
-    [[ $(uci -q get network.lte.proto) == qmi && $(uci -q get network.lte.device) == "$QMI" ]]
 }
 
 # Keep the revision a single, unambiguous token in snapshots and recovery records.
@@ -157,46 +138,13 @@ modem_firmware() {
 }
 
 firmware_allowed() {
-    [[ -n $firmware && ( $firmware == "$FW" || $firmware == "$allowed_fw" ) ]]
+    [[ -n $firmware && ( ( $firmware == "$FW" && $usb_id == *:1432 ) ||
+        ( $firmware == "$allowed_fw" && ( $usb_id == "$allowed_usb" || -z $allowed_usb ) ) ) ]]
 }
 
 legacy_active() {
     [[ -x /etc/init.d/mf289f-celllock ]] && /etc/init.d/mf289f-celllock enabled && return 0
     ! flock -n /var/lock/mf289f-celllock-daemon.lock true
-}
-
-lte_status() {
-    ubus call network.interface.lte status 2>/dev/null |
-        jsonfilter -e '@.up' -e '@.pending' -e '@.l3_device' 2>/dev/null
-}
-
-# True while netifd/qmi.sh is actively bringing lte up or tearing it down.
-lte_pending() {
-    local up pending dev
-    { read -r up; read -r pending; read -r dev; } <<< "$(lte_status)"
-    [[ $pending == true ]]
-}
-
-# Supports both plain raw-ip (wwan0) and QMAP aggregation (rmnet0..N).
-lte_dev() {
-    local up pending dev
-    { read -r up; read -r pending; read -r dev; } <<< "$(lte_status)"
-    if [[ $up == true && $pending == false && $dev =~ ^(wwan0|rmnet[0-9]+)$ && -d /sys/class/net/$dev ]]; then
-        printf '%s\n' "$dev"
-        return 0
-    fi
-    return 1
-}
-
-link_up() {
-    lte_dev >/dev/null
-}
-
-rx_bytes() {
-    local dev
-    dev=$(lte_dev 2>/dev/null) || return 1
-    [[ -r /sys/class/net/$dev/statistics/rx_bytes ]] || return 1
-    cat "/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null
 }
 
 # B28 can appear as "Unknown Band". Compare the numeric pair, not the band label.
@@ -254,15 +202,14 @@ radio() {
 }
 
 wait_lte_down() {
-    local i up pending dev
-    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-        { read -r up; read -r pending; read -r dev; } <<< "$(lte_status)"
-        if [[ $up == false && $pending == false ]]; then
+    local i
+    for ((i=0; i<12; ++i)); do
+        if network_status && [[ $link == false ]]; then
             return 0
         fi
         sleep 1
     done
-    return 0
+    return 1
 }
 
 wait_camp() {
@@ -279,10 +226,9 @@ wait_camp() {
 }
 
 reachable() {
-    local dev
-    dev=$(lte_dev 2>/dev/null) || dev=wwan0
-    ping -I "$dev" -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 ||
-        ping -I "$dev" -c 1 -W 2 9.9.9.9 >/dev/null 2>&1
+    link_up || return 1
+    ping -I "$l3" -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 ||
+        ping -I "$l3" -c 1 -W 2 9.9.9.9 >/dev/null 2>&1
 }
 
 # One lock order for cell changes, reconnects and non-disruptive band updates.
@@ -294,43 +240,41 @@ lock_modem() {
     flock -w 5 8 || return 1
     exec 9>/var/lock/qmi.lock || return 1
     flock -w 5 9 || return 1
-    compatible && ! legacy_active && firmware_allowed && [[ $(modem_firmware) == "$firmware" ]]
+    same_binding && network_status && ! legacy_active && firmware_allowed &&
+        [[ $(modem_firmware) == "$firmware" ]]
 }
 
-# Only release our own NAS client when LTE is up. Always attempt radio and interface recovery.
-change_cell() (
-    local before=$1 after=$2 seen result=1
+iface_up() {
+    same_binding && timeout -k 1 10 ifup "$iface" >/dev/null 2>&1
+}
+
+# One guarded disconnect path for trials, rollback, unlock and manual refresh.
+# If teardown times out, bring the interface back without touching the radio.
+cycle_lte() (
+    local before=$1 after=$2 seen result=0
     valid_list "$before" && valid_list "$after" || return 1
     lock_modem || return 1
     seen=$(nas d700) && [[ $seen == "$before" ]] || return 1
-    # The connection may have healed while waiting for an external reconnect.
-    if [[ ${3:-} == emergency ]] && link_up && reachable; then return 2; fi
-    trap 'radio 1; wait_camp; timeout -k 1 10 ifup lte >/dev/null 2>&1' EXIT
-    timeout -k 1 10 ifdown lte >/dev/null 2>&1 || return 1
-    wait_lte_down
-    ensure_nas_free
-    if radio 4 && sleep 2 && nas af00 "$after" && [[ $(nas d700) == "$after" ]]; then
-        result=0
+    if [[ ${3:-} == emergency ]] && reachable; then return 2; fi
+    same_binding && network_status || return 1
+    trap 'iface_up' EXIT
+    timeout -k 1 10 ifdown "$iface" >/dev/null 2>&1 || return 1
+    wait_lte_down && same_binding || return 1
+    trap 'radio 1; wait_camp; iface_up' EXIT
+    radio 4 && sleep 2 || return 1
+    if [[ $before != "$after" ]]; then
+        same_binding && network_status && [[ $link == false ]] &&
+            nas af00 "$after" && [[ $(nas d700) == "$after" ]] || result=1
     fi
     radio 1 || return 1
     wait_camp
     trap - EXIT
-    timeout -k 1 10 ifup lte >/dev/null 2>&1 || return 1
+    iface_up || return 1
     return "$result"
 )
 
-# Clean radio re-attach without changing the active cell lock (fallback carrier refresh).
-reconnect_lte() (
-    local expected=$1 seen
-    valid_list "$expected" && [[ $expected != 00 ]] || return 1
-    lock_modem || return 1
-    seen=$(nas d700) && [[ $seen == "$expected" ]] || return 1
-    trap 'radio 1; wait_camp; timeout -k 1 10 ifup lte >/dev/null 2>&1' EXIT
-    timeout -k 1 10 ifdown lte >/dev/null 2>&1 || return 1
-    wait_lte_down
-    ensure_nas_free
-    radio 4 && sleep 2 && radio 1 || return 1
-    wait_camp
-    trap - EXIT
-    timeout -k 1 10 ifup lte >/dev/null 2>&1 || return 1
-)
+change_cell() { cycle_lte "$@"; }
+
+reconnect_lte() {
+    [[ $1 != 00 ]] && cycle_lte "$1" "$1"
+}

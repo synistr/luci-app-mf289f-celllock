@@ -3,13 +3,20 @@
 set -eu
 call() { ubus call mf289f.celllock "$@"; }
 usage() {
-    echo 'Usage: mf289f-cell-ui {status|events|allow-firmware|test EARFCN PCI [--band N]|confirm|restore|unlock|refresh|auto-refresh on|off}' >&2
+    echo 'Usage: mf289f-cell-ui {status|events|select INTERFACE|- [AT_PORT|-]|allow-firmware|test EARFCN PCI [--band N]|confirm|restore|unlock|refresh|auto-refresh on|off}' >&2
     exit 2
 }
 action=${1:-status}
 extra=''
 case "$action" in
     status|events) call "$action"; exit ;;
+    select)
+        (( $# == 2 || $# == 3 )) || usage
+        . /usr/libexec/mf289f-celllock/device.sh
+        port=${3:--}
+        valid_selection "$2" "$port" || usage
+        action=configure
+        printf -v extra ',"interface":"%s","atPort":"%s"' "$2" "$port" ;;
     allow-firmware) (( $# == 1 )) || usage; action=allow ;;
     test)
         . /usr/libexec/mf289f-celllock/modem.sh
