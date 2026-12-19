@@ -3,7 +3,7 @@
 set -eu
 call() { ubus call mf289f.celllock "$@"; }
 usage() {
-    echo 'Usage: mf289f-cell-ui {status|events|diagnostics|select INTERFACE|- [AT_PORT|-]|allow-firmware|test EARFCN PCI [--band N]|confirm|restore|unlock|refresh|auto-refresh on|off|cells|save-cell EARFCN PCI [NAME]|remove-cell EARFCN PCI}' >&2
+    echo 'Usage: mf289f-cell-ui {status|events|diagnostics|select INTERFACE|- [AT_PORT|-]|test EARFCN PCI [--band N]|confirm|restore|unlock|refresh|auto-refresh on|off|cells|save-cell EARFCN PCI [NAME]|remove-cell EARFCN PCI}' >&2
     exit 2
 }
 action=${1:-status}
@@ -31,7 +31,6 @@ case "$action" in
         valid_selection "$2" "$port" || usage
         action=configure
         printf -v extra ',"interface":"%s","atPort":"%s"' "$2" "$port" ;;
-    allow-firmware) (( $# == 1 )) || usage; action=allow ;;
     test)
         . /usr/libexec/mf289f-celllock/modem.sh
         (( $# == 3 || $# == 5 )) && valid_cell "$2" "$3" || usage
@@ -62,11 +61,6 @@ for _ in {1..15}; do
 done
 key=$(jsonfilter -s "$data" -e '@.state.generation') || { echo "$data" >&2; exit 1; }
 [[ $key =~ ^[a-f0-9-]{36}$ ]] || { echo "$data" >&2; exit 1; }
-if [[ $(jsonfilter -s "$data" -e '@.state.reason') == untested && ( $action == test || $action == unlock || $action == refresh || $action == autorefresh ) ]]; then
-    echo "Untested modem firmware $(jsonfilter -s "$data" -e '@.state.firmware'). Automatic recovery may fail." >&2
-    echo 'Run mf289f-cell-ui allow-firmware to use it anyway.' >&2
-    exit 1
-fi
 reply=$(call "$action" "{\"generation\":\"$key\"$extra}")
 echo "$reply"
 [[ $(jsonfilter -s "$reply" -e '@.queued') == true ]] || exit 1

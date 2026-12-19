@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 run=$(mktemp -d)
 trap 'rm -rf "$run"' EXIT
 journal=$run/journal
+FW=BD_VDFDEMF289F1V1.0.0B05
 
 eq() { [[ $1 == "$2" ]] || { echo "got '$1', expected '$2' at ${BASH_LINENO[0]}" >&2; exit 1; }; }
 reject() { if "$@"; then echo "unexpected success at ${BASH_LINENO[0]}" >&2; exit 1; fi; }
@@ -217,19 +218,6 @@ echo "PASS  split fallback, incomplete and duplicate replies, CME errors, PIN/PU
 )
 echo "PASS  neighbor RSRP/RSRQ lists, zero padding, damaged and duplicate rows, fallback without Qualcomm queries"
 
-(
-    usb_id=2-1:19d2:1432
-    for firmware in BD_VDFDEMF289F1V1.0.0B05 BD_DNAFIMF289F1V1.0.0B11; do tested_revision; firmware_allowed; done
-    firmware=BD_DNAFIMF289F1V1.0.0B10 allowed_fw='' allowed_usb=''
-    reject tested_revision
-    reject firmware_allowed
-    firmware=BD_DNAFIMF289F1V1.0.0B11 usb_id=2-1:19d2:1433
-    reject tested_revision
-    reject firmware_allowed
-    allowed_fw=$firmware allowed_usb=$usb_id
-    firmware_allowed
-)
-echo "PASS  tested Vodafone B05 and DNA B11 revisions, other revisions and USB layouts need an opt-in"
 
 frame=011e008003070201003400120002040000000000150800c100088820000000
 eq "$(parse_reply "$frame" 07 3400)" c100088820000000
@@ -341,76 +329,68 @@ act() {
     publish
 }
 (
+    # Any firmware revision works. A changed revision makes a request stale.
     sim_fw=TEST_B06
     tick
     eq "$reason" legacy
-    act allow
-    eq "$allowed_fw" ''
     legacy=0 valid=0
     tick
-    act allow
-    eq "$allowed_fw/$reason" /unsupported
+    eq "$reason" unsupported
     valid=1 sim_fw=ERROR
     tick
-    act allow
-    eq "$allowed_fw/$reason" /unidentified
+    eq "$reason" unidentified
     sim_fw=TEST_B06
-    ( read_nas() { return 1; }; tick; act allow; eq "$allowed_fw/$reason" /unreadable )
+    ( read_nas() { return 1; }; tick; eq "$reason" unreadable )
     tick
-    eq "$phase/$reason/$firmware" blocked/untested/TEST_B06
-    act test 2850 201
-    eq "$writes" 0
+    eq "$phase/$reason/$firmware" ready//TEST_B06
     key=$generation
     sim_fw=TEST_B07
-    act allow
-    eq "$allowed_fw/$notice" /stale
-    [[ $key != "$generation" ]]
-    tick
-    act allow
-    tick
-    eq "$phase/$allowed_fw/$writes" ready/TEST_B07/0
-    [[ ! -e $journal ]]
     act test 2850 201
-    eq "$kind" trial
-    allowed_fw='' phase=starting
+    eq "$notice/$writes" stale/0
+    [[ $key != "$generation" ]]
+    act allow
+    eq "$notice/$phase" stale/ready
+    tick
+    act test 2850 201
+    eq "$kind/$writes" trial/1
+    [[ $(<"$journal") != *fw=* ]]
+    phase=starting
     load_record
     tick
-    eq "$phase/$allowed_fw/$modem" ready/TEST_B07/00
+    eq "$phase/$modem" ready/00
     act test 2850 201
     tick
     act confirm
-    allowed_fw='' phase=starting
+    phase=starting
     load_record
     tick
-    eq "$kind/$phase/$allowed_fw" managed/ready/TEST_B07
+    eq "$kind/$phase" managed/ready
     sim_fw=TEST_B08
     tick
-    act unlock
-    eq "$reason/$modem" untested/01c900220b
-    act allow
-    allowed_fw='' phase=starting
-    load_record
-    tick
-    eq "$phase/$allowed_fw" ready/TEST_B08
+    eq "$kind/$phase/$reason" managed/ready/
     act unlock
     eq "$kind/$modem" idle/00
     [[ ! -e $journal ]]
-    # A different firmware during a pending rollback must be approved separately.
+    # A rollback after a restart proceeds with another revision.
     tick
     act test 2850 201
-    sim_fw=TEST_B09 allowed_fw='' phase=starting
+    sim_fw=TEST_B09 phase=starting
     load_record
-    tick
-    eq "$phase/$reason/$modem" recovery/untested/01c900220b
-    act allow
     tick
     eq "$kind/$phase/$modem" idle/ready/00
     [[ ! -e $journal ]]
-    echo "managed 00 01c900220b 0 - - fw=ERROR" > "$journal"
-    reject load_record
+    # Records from v0.2.x can carry a firmware opt-in that is no longer needed.
+    echo "managed 00 01c900220b 0 - - usb=2-1:19d2:1432 fw=TEST_B05" > "$journal"
+    load_record
+    eq "$kind/$target/$owner_usb" managed/01c900220b/2-1:19d2:1432
+    for opts in 'fw=ERROR"' 'fw=A1 fw=A2'; do
+        echo "managed 00 01c900220b 0 - - $opts" > "$journal"
+        reject load_record
+    done
     rm "$journal"
+    kind=idle target=00 before=00
 )
-echo "PASS  explicit firmware opt-in, stale version, trial recovery, managed restart and unlock"
+echo "PASS  any firmware revision, stale version, trial recovery, managed restart, unlock and old opt-in records"
 
 tick
 eq "$phase/$reason" blocked/legacy
@@ -1011,8 +991,8 @@ echo "PASS  v0.2.2 pending-QMI guard, idle rx check, CA drop tracking, fast/fall
     grep -q '"neighbors":\[\]' "$run/snapshot"
     report=$(jsonfilter -s "$(cut -d ' ' -f5- "$run/snapshot")" -e '@.diagnostics' 2>/dev/null) ||
         report=$(sed 's/.*"diagnostics":\({[^}]*}\).*/\1/' "$run/snapshot")
-    [[ $report == *'"firmwareClass":"tested"'* && $report != *pci* && $report != *earfcn* ]]
-    # A tested revision needs no opt-in token in the recovery record.
+    [[ $report != *DNAFI* && $report != *pci* && $report != *earfcn* ]]
+    # No firmware opt-in in the recovery record.
     act test 100 290 0
     eq "$kind" trial
     [[ $(<"$journal") != *fw=* ]]

@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 . tests/usb-fixture.sh
 run=$(mktemp -d)
 trap 'rm -rf "$run"' EXIT
+FW=BD_VDFDEMF289F1V1.0.0B05
 sys=$run/sys board_file=$run/board_name journal=$run/state
 echo zte,mf289f > "$board_file"
 make_usb "$sys/devices/2-1" cdc-wdm3 cell3 6

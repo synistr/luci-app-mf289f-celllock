@@ -106,8 +106,7 @@ with sync_playwright() as pw:
         page.evaluate(setup)
         page.evaluate("source => document.body.append(new Function(source)().render())", js)
         page.evaluate("refresh()")
-        allow = page.locator(".cl-note button")
-        assert not allow.is_visible()
+        assert not page.locator(".cl-note button").count()
         assert page.locator(".mf-cell > :last-child").evaluate("el => el.matches('.cl-log')")
         # Nearby cells: strongest first, roles from the carrier list, click to fill the form.
         rows = page.locator(".cl-nearby tbody tr")
@@ -223,24 +222,14 @@ with sync_playwright() as pw:
         assert not page.locator(".cl-fields:not(.cl-selection):not(.cl-saved)").is_visible()
         assert not page.locator(".cl-nearby").is_visible()
         assert page.locator(".cl-band").first.is_disabled()
-        assert not allow.is_visible()
+        # Any modem firmware works without an opt-in or warning.
         page.evaluate("""() => {
-            state.reason='untested'; state.firmware='OTHER_B06'; state.generation='other';
+            state.reason=''; state.phase='ready'; state.firmware='OTHER_B06'; state.generation='other';
             return refresh();
         }""")
-        assert "OTHER_B06" in page.locator(".cl-note").inner_text()
-        assert allow.inner_text() == ("Trotzdem verwenden" if locale == "de" else "Use anyway")
-        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        page.evaluate("() => { window.queued=true; return refresh(); }")
-        assert allow.is_disabled()
-        page.evaluate("() => { window.queued=false; window.age=30; return refresh(); }")
-        assert allow.is_disabled()
-        page.evaluate("() => { window.age=0; return refresh(); }")
-        allow.click()
-        assert page.evaluate("sent") == ["allow", "other"]
-        assert not page.locator("#modal").count()
-        page.evaluate("() => { state.phase='recovery'; return refresh(); }")
-        assert allow.is_enabled() and allow.is_visible()
+        assert "OTHER_B06" in page.locator(".cl-connection").evaluate("el => el.textContent")
+        assert page.locator("#cell-earfcn").is_visible()
+        assert not page.locator(".cl-note").is_visible()
         page.evaluate("() => { state.phase='blocked'; return refresh(); }")
         page.evaluate("""() => {
             state.reason='multiple_qmi'; state.generation='choose';
@@ -278,19 +267,18 @@ with sync_playwright() as pw:
                        "wrong_link", "shared_modem", "at_busy", "at_timeout"):
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             page.evaluate("reason => { state.reason=reason; return refresh(); }", reason)
-            assert not allow.is_visible()
+            assert not page.locator(".cl-note button").count()
         page.evaluate("""source => {
-            state.reason='untested'; L.hasViewPermission=() => false;
+            state.reason='unreadable'; L.hasViewPermission=() => false;
             document.body.replaceChildren(new Function(source)().render());
             return refresh();
         }""", js)
-        assert not allow.is_visible()
         assert not page.locator(".cl-selection").is_visible()
         assert not page.locator(".cl-saved").is_visible()
         page.locator(".cl-log summary").click()
         page.locator(".cl-diagnostics").click()
         assert page.locator(".cl-report").is_visible()
         assert not errors, errors
-        print("PASS", locale, "view, mobile width, B3, log, confirmation, firmware opt-in and read-only mode")
+        print("PASS", locale, "view, mobile width, B3, log, confirmation, nearby and saved cells, any firmware and read-only mode")
         page.close()
     browser.close()

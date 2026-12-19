@@ -103,7 +103,6 @@ sleep 2
 test "$(mf289f-cell-ui status | jsonfilter -e '@.state.reason')" = no_qmi
 cli=mf289f-cell-ui
 test "$("$cli" diagnostics | jsonfilter -e '@.diagnostics.reason')" = no_qmi
-if "$cli" allow-firmware; then exit 1; fi
 service=/etc/init.d/$cli
 check() {
     for delay in 1 2 3 4 5 6 7 8 9 10; do
@@ -177,7 +176,9 @@ check interface mobile_WAN
 test ! -e /tmp/unsafe_read
 test ! -e /tmp/cycles
 rm /tmp/pending
-check reason untested
+# Any modem firmware revision works without an opt-in.
+check phase ready
+check reason ""
 check firmware TEST_B06
 check qmi /dev/cdc-wdm3
 check atPort /dev/ttyUSB7
@@ -187,8 +188,7 @@ check cellStatus ok
 report=$("$cli" diagnostics)
 test "$(jsonfilter -s "$report" -e '@.diagnostics.queryMode')" = combined
 test "$(jsonfilter -s "$report" -e '@.diagnostics.dataPath')" = stacked
-test "$(jsonfilter -s "$report" -e '@.diagnostics.firmwareClass')" = other
-test "$(jsonfilter -s "$report" -e '@.diagnostics.reason')" = untested
+test -z "$(jsonfilter -s "$report" -e '@.diagnostics.reason')"
 test "$(jsonfilter -s "$report" -e '@.diagnostics.version')" != development
 if echo "$report" | grep -Eq 'mobile_WAN|ttyUSB|cdc-wdm|wwan3|rmnet4|TEST_B06|earfcn|pci|generation|events|20880800c1'; then exit 1; fi
 echo 'PASS  anonymous report with real rpcd, CLI and jsonfilter'
@@ -203,11 +203,7 @@ network_before=$(uci show network)
 check preferredInterface ""
 test -z "$(uci -q get mf289f_celllock.modem.interface || :)"
 test -z "$(uci -q get mf289f_celllock.modem.at_port || :)"
-check reason untested
-if "$cli" test 100 110 2>/tmp/warning; then exit 1; fi
-grep -q 'allow-firmware' /tmp/warning
 test "$(cat /tmp/simcell)" = 00
-"$cli" allow-firmware
 check phase ready
 check 'neighbors[0].pci' 110
 check 'neighbors[2].earfcn' 2850

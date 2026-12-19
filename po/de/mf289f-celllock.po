@@ -446,12 +446,6 @@ msgstr "Die Daten sind veraltet. Warte auf die Aktualisierung und öffne den Ber
 msgid "Unlock"
 msgstr "Sperre aufheben"
 
-msgid "Untested modem firmware. Automatic recovery may fail."
-msgstr "Ungetestete Modem-Firmware. Die automatische Wiederherstellung kann fehlschlagen."
-
-msgid "Use anyway"
-msgstr "Trotzdem verwenden"
-
 msgid "Use EARFCN %d · PCI %d"
 msgstr "EARFCN %d · PCI %d übernehmen"
 
