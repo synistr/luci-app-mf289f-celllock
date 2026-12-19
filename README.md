@@ -2,12 +2,6 @@
 
 Choose your primary LTE cell in LuCI or over SSH while keeping carrier aggregation available.
 
-## Tested on
-
-MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) using raw IP or QMAP. The interface can have any name. A user also confirmed DNA FI modem firmware `BD_DNAFIMF289F1V1.0.0B11`.
-
-Other modem firmware versions work without an opt-in. After every lock change the app reads the lock back from the modem and restores the previous selection if it does not match.
-
 ## Install
 
 Run as root over SSH. This verifies the installer and adds a signed feed whose key APK trusts system-wide. If another feed fails to update, for example a third-party feed without its key, the installer continues with the feeds that loaded.
@@ -51,6 +45,12 @@ If the AT port stays busy, close other modem dashboards or pause their polling. 
 LuCI reports SIM faults and LTE registration problems when the modem provides that information. The service checks these only when the serving cell or LTE connectivity check fails, so a healthy connection can show `unknown` for both in the report. It never submits a PIN or PUK. A missing modem response or a confirmed SIM fault pauses automatic release of a saved lock. An explicit modem error alone cannot trigger the shorter 90-second release timer.
 
 For a GitHub issue, open **Event log → Show diagnostics** and review the report before clicking **Download JSON**. Over SSH, use `mf289f-cell-ui diagnostics`. Both read the last snapshot without querying the modem or uploading anything. If `stale` is true, open the LuCI page or run `mf289f-cell-ui status`, wait for an update and try again. The report excludes interface names, device paths, identifiers, addresses, cell numbers, raw modem replies and the event log. Full status output and screenshots can contain these details.
+
+## Tested on
+
+MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) using raw IP or QMAP. The interface can have any name.
+
+After every lock change the app reads the lock back from the modem and restores the previous selection if it does not match.
 
 ### LTE connectivity checks
 
