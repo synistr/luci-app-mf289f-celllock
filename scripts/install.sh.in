@@ -39,8 +39,17 @@ if [ ! -e "$repo" ]; then
     new_repo=1
     echo "$feed/packages.adb" > "$repo"
 fi
-apk update
-apk add luci-app-mf289f-celllock
-apk upgrade luci-app-mf289f-celllock
+# apk update fails if any feed fails, for example a third-party feed without
+# its key. apk then skips that feed, but apk upgrade refuses to run. Allow it
+# for this package only. apk add -u would also upgrade all dependencies.
+force=''
+if ! apk update; then
+    echo 'Some feeds could not be updated. Continuing with the feeds that loaded.' >&2
+    force=--force-missing-repositories
+fi
+apk add luci-app-mf289f-celllock && apk upgrade ${force:+"$force"} luci-app-mf289f-celllock || {
+    echo 'Installation failed. Check the apk messages above.' >&2
+    exit 1
+}
 new_repo=0 new_key=0
 echo 'Open LuCI → Network → LTE cell lock.'

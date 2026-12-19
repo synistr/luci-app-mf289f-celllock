@@ -43,6 +43,12 @@ while read -r repo; do
         /^  - name:/ {name=$3} /^    version:/ {print name,$2,dir}' >> "$tmp/names"
 done < "$tmp/feeds"
 deps=$(sed -n 's/^  DEPENDS:=//p' Makefile | tr -d '+')
+# A third-party feed without its key, as in a user report, must not stop the installer.
+mkdir "$tmp/deps/untrusted" "$tmp/keys"
+cp dist/feed/*.pem "$tmp/keys/"
+openssl genrsa -out "$tmp/untrusted.key" 2048 2>/dev/null
+apk.static mkndx --keys-dir "$tmp/keys" --sign-key "$tmp/untrusted.key" \
+    -o "$tmp/deps/untrusted/packages.adb" dist/feed/*.apk
 "${run[@]}" -c 'apk add --simulate --no-network --repositories-file /deps/repos "$@"' sh $deps > "$tmp/plan"
 while read -r name version; do
     dir=$(awk -v n="$name" -v v="$version" '$1==n && $2==v {print $3; exit}' "$tmp/names")
@@ -65,7 +71,16 @@ uhttpd -h /dist/feed -p 127.0.0.1:8123 -p 127.0.0.1:443
 sleep 1
 sed -n '/^(f=/p' /dist/release.md >/tmp/install
 test -s /tmp/install
-sh /tmp/install
+# apk only counts a remote feed with an unknown key as unavailable.
+uhttpd -h /deps/untrusted -p 127.0.0.1:8124
+sleep 1
+echo http://127.0.0.1:8124/packages.adb > /etc/apk/repositories.d/untrusted.list
+if apk update >/dev/null 2>&1; then echo 'The untrusted feed did not fail apk update' >&2; exit 1; fi
+sh /tmp/install 2>/tmp/install.log || { cat /tmp/install.log; exit 1; }
+grep -q 'Continuing with the feeds that loaded' /tmp/install.log
+apk info -e luci-app-mf289f-celllock
+rm /etc/apk/repositories.d/untrusted.list
+echo 'PASS  installer continues past an untrusted third-party feed'
 # Check real OpenWrt ping and curl binding in the isolated network namespace.
 # Port 443 speaks plain HTTP here. A TCP connection must suffice without TLS.
 bash -eu -c '
@@ -102,6 +117,39 @@ check() {
 }
 "$service" stop
 sleep 1
+# Saved cells use real UCI and rpcd, also while the service is stopped.
+cells() { "$cli" cells | jsonfilter -e "$1" || :; }
+test -z "$(cells '@.cells[*].pci')"
+"$cli" save-cell 100 110 'Tower north' >/dev/null
+"$cli" save-cell 2850 201 'Вышка 2' >/dev/null
+"$cli" save-cell 100 110 'Renamed' >/dev/null
+test "$(cells '@.cells[*].pci' | tr '\n' ' ')" = '110 201 '
+test "$(uci -q get mf289f_celllock.cell_100_110.name)" = Renamed
+test "$(cells '@.cells[1].name')" = 'Вышка 2'
+"$cli" save-cell 100 110 >/dev/null
+test -z "$(uci -q get mf289f_celllock.cell_100_110.name || :)"
+for bad in '100 504' '0100 1' "1 1 $(head -c 65 /dev/zero | tr '\0' x)" '1 1 a"b'; do
+    if "$cli" save-cell $bad 2>/dev/null; then exit 1; fi
+done
+for name in 'a\\b' 'a\"b' 'a\nb'; do
+    reply=$(ubus call mf289f.celllock savecell "{\"earfcn\":1,\"pci\":1,\"name\":\"$name\"}")
+    test "$(jsonfilter -s "$reply" -e '@.error')" = invalid
+done
+for pci in $(seq 1 18); do "$cli" save-cell 500 "$pci" >/dev/null; done
+reply=$(ubus call mf289f.celllock savecell '{"earfcn":500,"pci":19,"name":""}')
+test "$(jsonfilter -s "$reply" -e '@.error')" = full
+if "$cli" save-cell 500 19 >/dev/null; then exit 1; fi
+"$cli" save-cell 2850 201 'Still renames when full' >/dev/null
+"$cli" remove-cell 100 110 >/dev/null
+"$cli" remove-cell 100 110 >/dev/null
+test -z "$(uci -q get mf289f_celllock.cell_100_110 || :)"
+test "$(cells '@.cells[0].name')" = 'Still renames when full'
+# Changes are committed at once and never left pending in /tmp/.uci.
+test -z "$(uci changes mf289f_celllock)"
+test "$(uci -q get mf289f_celllock.modem)" = modem
+for pci in $(seq 1 18); do "$cli" remove-cell 500 "$pci" >/dev/null; done
+test "$(cells '@.cells[*].pci')" = 201
+echo 'PASS  saved cells with real UCI and rpcd, names and limits, nothing left pending'
 sed -i '/^\. .*bands\.sh"/a . /fake-modem.sh' /usr/libexec/mf289f-celllock/worker
 sys=/tmp/test-sys
 . /usb-fixture.sh
@@ -161,6 +209,11 @@ grep -q 'allow-firmware' /tmp/warning
 test "$(cat /tmp/simcell)" = 00
 "$cli" allow-firmware
 check phase ready
+check 'neighbors[0].pci' 110
+check 'neighbors[2].earfcn' 2850
+test "$("$cli" diagnostics | jsonfilter -e '@.diagnostics.neighborQuery')" = combined
+if "$cli" diagnostics | grep -Eq 'earfcn|pci|rsrp|rsrq|-95'; then exit 1; fi
+echo 'PASS  neighbor cells in status only, not in the shareable report'
 touch /tmp/no-sim
 check simStatus missing
 test "$("$cli" diagnostics | jsonfilter -e '@.diagnostics.simStatus')" = missing

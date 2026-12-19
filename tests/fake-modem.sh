@@ -50,6 +50,10 @@ at() {
         if [[ -e /tmp/no-sim ]]; then echo '+CME ERROR: 10'; return 1; fi
         echo '+CPIN: READY' ;;
       'AT+CEREG?') echo '+CEREG: 0,1' ;;
+      'AT$QCRSRP?;$QCRSRQ?')
+        echo '$QCRSRP: 110,100,"-095.00",120,100,"-101.50",201,2850,"-099.20"'
+        echo '$QCRSRQ: 110,100,"-10.00",120,100,"-15.50",201,2850,"-09.00"'
+        echo OK ;;
       *) return 1 ;;
     esac
 }

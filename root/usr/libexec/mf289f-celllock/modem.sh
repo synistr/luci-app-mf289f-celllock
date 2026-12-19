@@ -1,6 +1,8 @@
 # Bash library for the integrated MF289F modem.
 # Raw NAS operations are private to the worker. Hold qmi.lock across each exchange.
-FW=BD_VDFDEMF289F1V1.0.0B05
+# Modem revisions with a verified cell lock and readback. B11 was reported by a user.
+tested_fw=(BD_VDFDEMF289F1V1.0.0B05 BD_DNAFIMF289F1V1.0.0B11)
+FW=${tested_fw[0]}
 
 valid_cell() {
     [[ $1 =~ ^(0|[1-9][0-9]{0,4})$ && $2 =~ ^(0|[1-9][0-9]{0,2})$ ]] &&
@@ -141,8 +143,8 @@ at() (
     # command echo or conflicting replies, including on the write guards.
     while read -r line; do
         case "${line^^}" in
-            AT+*) [[ ${line^^} == "$1" ]] || return 75 ;;
-            +ZCELLINFO:*|+ZCAINFO:*|+ZNLOCKBAND:*|+CFUN:*|+CGMR:*|+CPIN:*)
+            AT+*|'AT$'*) [[ ${line^^} == "$1" ]] || return 75 ;;
+            +ZCELLINFO:*|+ZCAINFO:*|+ZNLOCKBAND:*|+CFUN:*|+CGMR:*|+CPIN:*|'$QCRSRP:'*|'$QCRSRQ:'*)
                 tag=${line%%:*}
                 [[ $1 == *"$tag"* && $seen != *"$tag:"* ]] || return 75
                 seen+="$tag:" ;;
@@ -175,9 +177,19 @@ modem_firmware() {
     [[ -n $revision ]] && printf '%s\n' "$revision"
 }
 
+# A tested revision on the expected USB composition needs no opt-in.
+tested_revision() {
+    local fw
+    [[ $usb_id == *:1432 ]] || return 1
+    for fw in "${tested_fw[@]}"; do
+        [[ $firmware == "$fw" ]] && return 0
+    done
+    return 1
+}
+
 firmware_allowed() {
-    [[ -n $firmware && ( ( $firmware == "$FW" && $usb_id == *:1432 ) ||
-        ( $firmware == "$allowed_fw" && ( $usb_id == "$allowed_usb" || -z $allowed_usb ) ) ) ]]
+    [[ -n $firmware ]] && { tested_revision ||
+        [[ $firmware == "$allowed_fw" && ( $usb_id == "$allowed_usb" || -z $allowed_usb ) ]]; }
 }
 
 legacy_active() {
@@ -244,6 +256,65 @@ sample_cell() {
         ca_raw=$(at_record "$response" +ZCAINFO) || ca_raw=''
     fi
     return 0
+}
+
+# Qualcomm measurement lists: $QCRSRP/$QCRSRQ: PCI,EARFCN,"value",...
+# Values are zero-padded, such as "-097.30". Print plain JSON numbers.
+signal_value() {
+    [[ $1 =~ ^\"?(-?)0*([0-9]{1,3})(\.[0-9]{1,2})?\"?$ ]] || return 1
+    printf '%s%s%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+}
+
+# Print "EARFCN PCI value" rows. An empty record means no measured cells.
+measurement_rows() {
+    local record=${1#*:} i pci freq value
+    local -a fields=()
+    record=${record//[[:space:]]/}
+    [[ -n $record ]] || return 0
+    [[ $record != *, ]] || return 1
+    IFS=, read -ra fields <<< "$record"
+    (( ${#fields[@]} % 3 == 0 && ${#fields[@]} <= 192 )) || return 1
+    for ((i = 0; i < ${#fields[@]}; i += 3)); do
+        [[ ${fields[i]} =~ ^[0-9]{1,3}$ && ${fields[i+1]} =~ ^[0-9]{1,5}$ ]] || return 1
+        pci=$((10#${fields[i]})) freq=$((10#${fields[i+1]}))
+        valid_cell "$freq" "$pci" && value=$(signal_value "${fields[i+2]}") || return 1
+        printf '%d %d %s\n' "$freq" "$pci" "$value"
+    done
+}
+
+# Read-only and optional. A port that rejects the combined query gets RSRP
+# alone, then no further neighbor queries until USB re-enumeration.
+declare -A neighbor_queries=()
+sample_neighbors() {
+    local mode=${neighbor_queries[$TTY]:-combined} response rc=0 record rows='' freq pci value quality out='' count=0
+    local -A rsrq=() seen=()
+    case $mode in
+        combined) response=$(at 'AT$QCRSRP?;$QCRSRQ?') || rc=$? ;;
+        rsrp) response=$(at 'AT$QCRSRP?') || rc=$? ;;
+        *) neighbors_json=''; return 0 ;;
+    esac
+    if (( rc == 1 )) && [[ $response == ERROR || $response == '+CME ERROR'* || $response == 'COMMAND NOT SUPPORT'* ]]; then
+        if [[ $mode == combined ]]; then neighbor_queries[$TTY]=rsrp; else neighbor_queries[$TTY]=none; fi
+        sample_neighbors
+        return
+    fi
+    (( rc == 0 )) || return 1
+    if [[ $response == *'$QCRSRP:'* ]]; then
+        record=$(at_record "$response" '$QCRSRP') && rows=$(measurement_rows "$record") || return 1
+    fi
+    if [[ $mode == combined ]] && record=$(at_record "$response" '$QCRSRQ') &&
+        quality=$(measurement_rows "$record"); then
+        while read -r freq pci value; do
+            [[ -z $freq ]] || rsrq[$freq/$pci]=$value
+        done <<< "$quality"
+    fi
+    while read -r freq pci value; do
+        [[ -n $freq && -z ${seen[$freq/$pci]:-} ]] || continue
+        seen[$freq/$pci]=1
+        out+="${out:+,}{\"earfcn\":$freq,\"pci\":$pci,\"rsrp\":$value,\"rsrq\":${rsrq[$freq/$pci]:-null}}"
+        (( ++count < 32 )) || break
+    done <<< "$rows"
+    neighbors_json=$out
 }
 
 # 3GPP TS 27.007, +CPIN and numeric/verbose +CME ERROR results.

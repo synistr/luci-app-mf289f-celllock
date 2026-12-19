@@ -11,6 +11,10 @@ function method(name, params) {
 const status = method('status', []);
 const getEvents = method('events', []);
 const getDiagnostics = method('diagnostics', []);
+const getCells = method('cells', []);
+const saveCell = method('savecell', [ 'earfcn', 'pci', 'name' ]);
+const removeCell = method('removecell', [ 'earfcn', 'pci' ]);
+const maxCells = 20;
 const commands = {
 	configure: method('configure', [ 'generation', 'interface', 'atPort' ]),
 	allow: method('allow', [ 'generation' ]),
@@ -69,6 +73,8 @@ const messages = {
 	refresh_failed: _('Could not refresh carriers. Check the LTE connection.'),
 	auto_refresh_on: _('Automatic carrier refresh enabled.'),
 	auto_refresh_off: _('Automatic carrier refresh disabled.'),
+	full: _('You can save up to 20 cells. Remove one first.'),
+	cells_failed: _('Could not save the cell list. Check free space and the system log.'),
 	rpc: _('No reply from the service. Check the connection and LuCI permissions.')
 };
 
@@ -134,6 +140,18 @@ function field(name, max) {
 
 function valid(input, max) {
 	return /^(0|[1-9]\d*)$/.test(input.value) && Number(input.value) <= max;
+}
+
+// The service accepts up to 64 bytes without quotes, backslashes or control characters.
+function cleanName(value) {
+	let name = value.replace(/[\u0000-\u001f\u007f"\\]/g, '').trim();
+	while (new TextEncoder().encode(name).length > 64)
+		name = Array.from(name).slice(0, -1).join('').trim();
+	return name;
+}
+
+function sameCell(a, b) {
+	return !!a && !!b && a.earfcn === b.earfcn && a.pci === b.pci;
 }
 
 return view.extend({
@@ -212,6 +230,24 @@ return view.extend({
 			}));
 		}
 		log.addEventListener('toggle', refreshLog);
+		let cells = [], cellsBusy = false, cellsKey = '', nearbyKey = '';
+		const savedList = E('select', { 'class': 'cbi-input-select', 'id': 'cell-saved' });
+		const saveToggle = button(_('Save cell'), 'cbi-button-neutral cl-save', () => toggleSaved());
+		const savedRow = E('div', { 'class': 'cl-fields cl-saved' }, [
+			E('label', { 'for': 'cell-saved' }, [ _('Saved cells'), savedList ]), saveToggle
+		]);
+		const nearbyTitle = E('summary');
+		const nearbyRows = E('tbody');
+		const nearby = E('details', { 'class': 'cl-card cl-nearby', 'open': '', 'hidden': '' }, [
+			nearbyTitle,
+			E('div', { 'class': 'cl-scroll' }, E('table', { 'class': 'cl-table' }, [
+				E('thead', {}, E('tr', {}, [
+					E('th', {}, _('Band')), E('th', {}, 'EARFCN'), E('th', {}, 'PCI'), E('th', {}, 'RSRP'), E('th', {}, 'RSRQ')
+				])),
+				nearbyRows
+			])),
+			E('p', { 'class': 'cl-foot' }, _('RSRP in dBm and RSRQ in dB, as measured by the modem. Cells on other frequencies can be missing.'))
+		]);
 		const start = button(_('Test lock'), 'cbi-button-action important', () => ask('test'));
 		const unlock = button(_('Unlock'), 'cbi-button-reset', () => ask('unlock'));
 		const refreshBtn = button(_('Refresh carriers'), 'cbi-button-neutral cl-refresh', () => ask('refresh'));
@@ -275,6 +311,95 @@ return view.extend({
 				connection.open = true;
 		}
 
+		function bandOf(earfcn) {
+			const plan = (state.bandPlan || []).find(b => earfcn >= b.low && earfcn <= b.high);
+			return plan ? 'B' + plan.band : '';
+		}
+
+		function cellLabel(c) {
+			return [ c.name, bandOf(c.earfcn), pair(c) ].filter(Boolean).join(' · ');
+		}
+
+		function pick(c) {
+			freq.value = c.earfcn;
+			pci.value = c.pci;
+			updateForm();
+			start.focus();
+		}
+
+		function showCells() {
+			const key = JSON.stringify([ cells, state.bandPlan ]);
+			if (cellsKey === key) return;
+			cellsKey = key;
+			savedList.replaceChildren(
+				E('option', { value: '' }, cells.length ? _('Choose a saved cell') : _('No saved cells yet')),
+				...cells.map(c => E('option', { value: c.earfcn + '/' + c.pci }, cellLabel(c))));
+		}
+
+		async function loadCells(request) {
+			cellsBusy = true;
+			updateForm();
+			let result;
+			try { result = await (request || getCells)(); } catch (e) { result = { error: 'rpc' }; }
+			cellsBusy = false;
+			if (Array.isArray(result?.cells)) cells = result.cells;
+			else if (request) error = result?.error || 'rpc';
+			showCells();
+			if (error) await refresh();
+			else updateForm();
+		}
+
+		function toggleSaved() {
+			const cell = { earfcn: +freq.value, pci: +pci.value };
+			if (saveToggle.disabled) return;
+			if (cells.some(c => sameCell(c, cell))) {
+				loadCells(() => removeCell(cell.earfcn, cell.pci));
+				return;
+			}
+			const name = E('input', {
+				'id': 'cell-name', 'class': 'cbi-input-text', 'type': 'text', 'maxlength': '32', 'autocomplete': 'off'
+			});
+			const save = () => {
+				ui.hideModal();
+				loadCells(() => saveCell(cell.earfcn, cell.pci, cleanName(name.value)));
+			};
+			name.addEventListener('keydown', ev => { if (ev.key === 'Enter') save(); });
+			ui.showModal(_('Save this cell?'), [
+				E('p', {}, [ bandOf(cell.earfcn), pair(cell) ].filter(Boolean).join(' · ')),
+				E('label', { 'class': 'cl-name', 'for': 'cell-name' }, [ _('Name (optional)'), name ]),
+				E('div', { 'class': 'right' }, [
+					button(_('Cancel'), 'cbi-button-neutral', () => ui.hideModal()), ' ',
+					button(_('Save'), 'cbi-button-action important', save)
+				])
+			]);
+			name.focus();
+		}
+
+		function showNearby(list) {
+			const key = JSON.stringify([ list, state.carriers, state.bandPlan ]);
+			if (nearbyKey === key) return;
+			nearbyKey = key;
+			nearbyTitle.textContent = _('Nearby cells') + ' · ' + list.length;
+			const carriers = state.carriers || [];
+			nearbyRows.replaceChildren(...list.slice().sort((a, b) => b.rsrp - a.rsrp).map(c => {
+				const role = carriers.findIndex(item => sameCell(item, c));
+				const choose = E('button', {
+					'type': 'button', 'class': 'cl-pick', 'click': () => pick(c),
+					'aria-label': _('Use EARFCN %d · PCI %d').format(c.earfcn, c.pci)
+				}, bandOf(c.earfcn) || '—');
+				const row = E('tr', { 'data-earfcn': String(c.earfcn), 'data-pci': String(c.pci) }, [
+					E('td', {}, role < 0 ? choose : [ choose, ' ', E('span', { 'class': 'cl-tag' },
+						role ? _('Secondary', 'mf289f-celllock') : _('Primary', 'mf289f-celllock')) ]),
+					E('td', {}, String(c.earfcn)),
+					E('td', {}, String(c.pci)),
+					E('td', {}, c.rsrp.toFixed(1)),
+					E('td', {}, typeof c.rsrq === 'number' ? c.rsrq.toFixed(1) : '—')
+				]);
+				row.addEventListener('click', ev => { if (!choose.contains(ev.target)) choose.click(); });
+				return row;
+			}));
+		}
+
 		function updateForm() {
 			updateSelection();
 			allow.disabled = !writable || pending || queued || allow.hidden;
@@ -306,14 +431,35 @@ return view.extend({
 				unchanged && !invalid ? _('This cell is already locked.') :
 				same && !invalid ? _('Use the existing lock without reconnecting LTE.') :
 				+extra.value ? _('The extra band is allowed only while locked. Saved bands stay unchanged.') :
-				_('Select a carrier above or enter a local cell.');
+				_('Pick a carrier or nearby cell above, or enter EARFCN and PCI.');
 			for (const [ i, b ] of Array.from(bands.children).entries()) {
 				const carrier = state.carriers[i];
 				const selected = !invalid && carrier.earfcn === +freq.value && carrier.pci === +pci.value;
 				b.disabled = locked;
 				b.setAttribute('aria-pressed', String(selected && !locked));
 			}
+			for (const row of nearbyRows.children) {
+				const selected = !invalid && +row.dataset.earfcn === +freq.value && +row.dataset.pci === +pci.value;
+				const choose = row.querySelector('button');
+				choose.disabled = locked;
+				choose.setAttribute('aria-pressed', String(selected && !locked));
+				row.classList.toggle('cl-selected', selected && !locked);
+				row.classList.toggle('cl-locked', locked);
+			}
+			const typed = { earfcn: +freq.value, pci: +pci.value };
+			const known = !invalid && cells.find(c => sameCell(c, typed));
+			savedList.value = known ? known.earfcn + '/' + known.pci : '';
+			savedList.disabled = locked || !cells.length;
+			saveToggle.textContent = known ? _('Remove saved cell') : _('Save cell');
+			saveToggle.disabled = !writable || cellsBusy || invalid || (!known && cells.length >= maxCells);
+			saveToggle.title = !known && cells.length >= maxCells ? messages.full : '';
+			savedRow.hidden = !writable;
 		}
+
+		savedList.addEventListener('change', () => {
+			const cell = cells.find(c => c.earfcn + '/' + c.pci === savedList.value);
+			if (cell) pick(cell);
+		});
 
 		function showBands(cells) {
 			const key = JSON.stringify(cells);
@@ -402,6 +548,7 @@ return view.extend({
 
 		const inputs = E('div', { 'class': 'cl-card' }, [
 			E('h3', {}, _('Select the primary cell')),
+			savedRow,
 			E('div', { 'class': 'cl-fields' }, [
 				E('label', { 'for': 'cell-earfcn' }, [ 'EARFCN', freq ]),
 				E('label', { 'for': 'cell-pci' }, [ 'PCI', pci ]),
@@ -473,6 +620,10 @@ return view.extend({
 			allow.hidden = !writable || code !== 'untested' || ![ 'blocked', 'recovery' ].includes(p);
 			error = '';
 			inputs.hidden = changing || p === 'blocked' || !p;
+			const neighbors = Array.isArray(state.neighbors) ? state.neighbors : [];
+			showNearby(neighbors);
+			nearby.hidden = inputs.hidden || !neighbors.length;
+			showCells();
 			monitor.hidden = !state.managed || changing || p === 'blocked';
 			const paused = ['timeout', 'unknown', 'invalid'].includes(state.cellStatus) ||
 				(state.simStatus && !['ready', 'unknown'].includes(state.simStatus));
@@ -523,6 +674,7 @@ return view.extend({
 		freq.addEventListener('input', updateForm);
 		pci.addEventListener('input', updateForm);
 		paint({ error: 'starting' });
+		loadCells();
 		poll.add(refresh, 2);
 		const metric = (title, value, extraNode) => E('div', {}, extraNode ? [ E('span', {}, title), value, extraNode ] : [ E('span', {}, title), value ]);
 		return E('div', { 'class': 'mf-cell' }, [
@@ -536,7 +688,7 @@ return view.extend({
 				]),
 				bands, cardActions, masks, connection, caNote
 			]),
-			message, monitor, autoRefreshBox, inputs, trial, log
+			message, monitor, autoRefreshBox, nearby, inputs, trial, log
 		]);
 	}
 });
