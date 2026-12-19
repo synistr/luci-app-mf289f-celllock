@@ -147,6 +147,90 @@ echo "PASS  firmware query, echo, quoted revision, ambiguous and failed replies"
 )
 echo "PASS  split fallback, incomplete and duplicate replies, CME errors, PIN/PUK and LTE registration"
 
+(
+    # Reply recorded on the B05 router while locked to B1 PCI 290 (4CA).
+    rsrp_reply='$QCRSRP: 290,100,"-097.40",410,100,"-100.20",098,1801,"-099.30",431,9460,"-091.50"'
+    rsrq_reply='$QCRSRQ: 290,100,"-12.60",410,100,"-16.90",098,1801,"-08.50",431,9460,"-08.60"'
+    eq "$(signal_value '"-097.40"')" -97.40
+    eq "$(signal_value '"-08.50"')" -8.50
+    eq "$(signal_value '"000"')" 0
+    eq "$(signal_value '-0.5')" -0.5
+    for value in '"-1000"' '"--97"' '"-97.123"' '"97,1"' '' '"x"'; do reject signal_value "$value"; done
+    eq "$(measurement_rows "$rsrp_reply" | head -n 3)" $'100 290 -97.40\n100 410 -100.20\n1801 98 -99.30'
+    eq "$(measurement_rows '$QCRSRP: ')" ''
+    for record in '$QCRSRP: 290,100' '$QCRSRP: 504,100,"-97"' '$QCRSRP: 290,65536,"-97"' \
+        '$QCRSRP: 2900,100,"-97"' '$QCRSRP: 290,100,"-97",' '$QCRSRP: 2a,100,"-97"'; do
+        reject measurement_rows "$record"
+    done
+    TTY=/dev/ttyUSB7
+    at() {
+        echo "$1" >> "$run/nearby"
+        case "$1" in
+            'AT$QCRSRP?;$QCRSRQ?')
+                [[ $combined == ok ]] || { echo ERROR; return 1; }
+                printf '%s\n%s\n\n%s\n\nOK\n' "$1" "$rsrp_reply" "$rsrq_reply" ;;
+            'AT$QCRSRP?')
+                [[ $single == ok ]] || { echo "$single"; return 1; }
+                printf '%s\n%s\n\nOK\n' "$1" "$rsrp_reply" ;;
+        esac
+    }
+    combined=ok single=ok
+    sample_neighbors
+    eq "$neighbors_json" '{"earfcn":100,"pci":290,"rsrp":-97.40,"rsrq":-12.60},{"earfcn":100,"pci":410,"rsrp":-100.20,"rsrq":-16.90},{"earfcn":1801,"pci":98,"rsrp":-99.30,"rsrq":-8.50},{"earfcn":9460,"pci":431,"rsrp":-91.50,"rsrq":-8.60}'
+    # A damaged reply keeps the previous list for the caller to expire.
+    rsrp_reply='$QCRSRP: 290,100'
+    reject sample_neighbors
+    eq "${neighbors_json:0:10}" '{"earfcn":'
+    rsrp_reply='$QCRSRP: 290,100,"-097.40",290,100,"-097.40"'
+    rsrq_reply='$QCRSRQ: 290,100'
+    sample_neighbors
+    eq "$neighbors_json" '{"earfcn":100,"pci":290,"rsrp":-97.40,"rsrq":null}'
+    at() { printf '%s\nOK\n' "$1"; }
+    sample_neighbors
+    eq "$neighbors_json" ''
+    # Firmware without the combined query falls back to RSRP, then stops asking.
+    at() {
+        echo "$1" >> "$run/nearby"
+        case "$1" in
+            'AT$QCRSRP?;$QCRSRQ?') echo ERROR; return 1 ;;
+            'AT$QCRSRP?') [[ $single == ok ]] || { echo "$single"; return 1; }; printf '%s\n%s\nOK\n' "$1" "$rsrp_reply" ;;
+        esac
+    }
+    : > "$run/nearby"
+    sample_neighbors
+    eq "$neighbors_json/${neighbor_queries[$TTY]}" '{"earfcn":100,"pci":290,"rsrp":-97.40,"rsrq":null}/rsrp'
+    sample_neighbors
+    eq "$(sort -u "$run/nearby")" $'AT$QCRSRP?\nAT$QCRSRP?;$QCRSRQ?'
+    single='COMMAND NOT SUPPORT'
+    sample_neighbors
+    eq "$neighbors_json/${neighbor_queries[$TTY]}" /none
+    : > "$run/nearby"
+    sample_neighbors
+    [[ ! -s $run/nearby ]]
+    # A busy port or timeout never changes the query mode.
+    neighbor_queries=() single=ok
+    at() { return 75; }
+    reject sample_neighbors
+    at() { return 2; }
+    reject sample_neighbors
+    eq "${neighbor_queries[$TTY]:-combined}" combined
+)
+echo "PASS  neighbor RSRP/RSRQ lists, zero padding, damaged and duplicate rows, fallback without Qualcomm queries"
+
+(
+    usb_id=2-1:19d2:1432
+    for firmware in BD_VDFDEMF289F1V1.0.0B05 BD_DNAFIMF289F1V1.0.0B11; do tested_revision; firmware_allowed; done
+    firmware=BD_DNAFIMF289F1V1.0.0B10 allowed_fw='' allowed_usb=''
+    reject tested_revision
+    reject firmware_allowed
+    firmware=BD_DNAFIMF289F1V1.0.0B11 usb_id=2-1:19d2:1433
+    reject tested_revision
+    reject firmware_allowed
+    allowed_fw=$firmware allowed_usb=$usb_id
+    firmware_allowed
+)
+echo "PASS  tested Vodafone B05 and DNA B11 revisions, other revisions and USB layouts need an opt-in"
+
 frame=011e008003070201003400120002040000000000150800c100088820000000
 eq "$(parse_reply "$frame" 07 3400)" c100088820000000
 reject parse_reply "${frame/150800/150700}" 07 3400
@@ -892,3 +976,47 @@ echo "PASS  failed write, failed recovery, conflicting external lock, damaged jo
     rm -f "$journal"
 )
 echo "PASS  v0.2.2 pending-QMI guard, idle rx check, CA drop tracking, fast/fallback refresh, auto-refresh backoff"
+
+(
+    # Neighbor lists are display-only: no queries without a viewer, no new
+    # generation for new measurements, and no stale list after 30 seconds.
+    legacy=0 valid=1 sim_fw=BD_DNAFIMF289F1V1.0.0B11 modem=00 phase=starting kind=idle
+    queries=0
+    sample_neighbors() { queries=$((queries + 1)); neighbors_json="{\"earfcn\":100,\"pci\":$((290 + queries)),\"rsrp\":-97.4,\"rsrq\":null}"; }
+    identify() { TTY=/dev/ttyUSB1 firmware=$sim_fw cell_status=ok serving=0122016400; }
+    demand=0 now=5000
+    tick
+    eq "$phase/$reason" ready/
+    watch_neighbors
+    publish
+    eq "$queries" 0
+    grep -q '"neighbors":\[\]' "$run/snapshot"
+    demand=$((now + 20))
+    watch_neighbors
+    publish
+    key=$generation
+    grep -q '"neighbors":\[{"earfcn":100,"pci":291,' "$run/snapshot"
+    now=$((now + 3))
+    watch_neighbors
+    eq "$queries" 1
+    now=$((now + 3))
+    watch_neighbors
+    publish
+    eq "$queries/$generation" "2/$key"
+    grep -q '"pci":292,' "$run/snapshot"
+    now=$((now + 31))
+    demand=0
+    watch_neighbors
+    publish
+    grep -q '"neighbors":\[\]' "$run/snapshot"
+    report=$(jsonfilter -s "$(cut -d ' ' -f5- "$run/snapshot")" -e '@.diagnostics' 2>/dev/null) ||
+        report=$(sed 's/.*"diagnostics":\({[^}]*}\).*/\1/' "$run/snapshot")
+    [[ $report == *'"firmwareClass":"tested"'* && $report != *pci* && $report != *earfcn* ]]
+    # A tested revision needs no opt-in token in the recovery record.
+    act test 100 290 0
+    eq "$kind" trial
+    [[ $(<"$journal") != *fw=* ]]
+    act restore
+    rm -f "$journal"
+)
+echo "PASS  neighbor queries only while viewed, unchanged generation, expiry and DNA B11 without an opt-in"

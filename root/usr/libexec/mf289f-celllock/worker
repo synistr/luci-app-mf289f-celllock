@@ -24,6 +24,8 @@ last_rx='' last_ping=0 rx_flow=false band_unhealthy_since=0
 peak_carriers=0 peak_mhz=0 peak_bands='' dropped_bands=''
 ca_degraded_since=0 ca_drop_logged=false ca_rx_start=''
 ca_attempts=0 ca_day_start=0 ca_day_count=0 ca_session_cell=''
+# Neighbor measurements are display-only and never drive recovery.
+neighbors_json='' neighbors_at=0
 
 clock() {
     local ticks
@@ -65,7 +67,7 @@ save_record() {
             if [[ $kind == trial ]]; then setup=$trial_iface; else setup=$iface; fi
             [[ -z $setup ]] || opts+=" setup=$setup"
         fi
-        if [[ $firmware != "$FW" ]] && firmware_allowed; then opts+=" fw=$firmware"; fi
+        if ! tested_revision && firmware_allowed; then opts+=" fw=$firmware"; fi
         if (( ar == 1 )); then opts+=" ar=1"; fi
         printf '%s %s %s %s %s %s%s\n' "$mode" "$old" "$new" "$owner" "$mask" "$previous" "$opts" > "$journal.new" &&
             mv -f "$journal.new" "$journal" || return 1
@@ -241,13 +243,19 @@ refresh_mode() {
 # copy the full status, user-defined names, firmware, cell data or event log.
 diagnostics_json() {
     local managed=$1 path=unknown revision=unknown setup=auto port=auto query=unknown lock=unknown ca=false masks=unavailable
+    local nearby=unknown
     if [[ $link == true ]]; then
         if [[ $l3 == "$netdev" ]]; then path=direct; else path=stacked; fi
     elif [[ -n $TTY && $pending_lte == false ]]; then
         path=down
     fi
     if [[ -n $firmware ]]; then
-        if [[ $firmware == "$FW" && $usb_id == *:1432 ]]; then revision=tested; else revision=other; fi
+        if tested_revision; then revision=tested; else revision=other; fi
+    fi
+    if [[ -n $TTY && -n ${neighbor_queries[$TTY]:-} ]]; then
+        nearby=${neighbor_queries[$TTY]}
+    elif (( neighbors_at > 0 )); then
+        nearby=combined
     fi
     [[ -z $preferred_iface ]] || setup=manual
     [[ -z $preferred_tty ]] || port=manual
@@ -265,14 +273,14 @@ diagnostics_json() {
         "$app_version" "$phase" "$reason" "$notice" "$managed"
     printf '"qmiCandidates":%d,"atCandidates":%d,"interfaceMode":"%s","portMode":"%s","firmwareClass":"%s",' \
         "${#interfaces[@]}" "${#ports[@]}" "$setup" "$port" "$revision"
-    printf '"dataPath":"%s","online":%s,"cellStatus":"%s","queryMode":"%s","carrierData":%s,' \
-        "$path" "$online" "$cell_status" "$query" "$ca"
+    printf '"dataPath":"%s","online":%s,"cellStatus":"%s","queryMode":"%s","neighborQuery":"%s","carrierData":%s,' \
+        "$path" "$online" "$cell_status" "$query" "$nearby" "$ca"
     printf '"simStatus":"%s","registration":"%s","lockState":"%s","bandMasks":"%s","bandError":%s},' \
         "$sim_status" "$registration" "$lock" "$masks" "$band_error"
 }
 
 publish() {
-    local key="$phase/$kind/$current/$reason/$policy/$firmware/$auto_refresh" managed=false extra=0 available=false ar_json=false
+    local key="$phase/$kind/$current/$reason/$policy/$firmware/$auto_refresh" managed=false extra=0 available=false ar_json=false nearby=''
     offered_refresh=$(refresh_mode)
     key+="/$(binding)/$preferred_iface/$preferred_tty/${interfaces[*]}/${ports[*]}/$offered_refresh"
     clock
@@ -294,6 +302,7 @@ publish() {
     [[ $policy != - ]] && extra=${policy##*:}
     (( auto_refresh == 1 )) && [[ $policy != - ]] && ar_json=true
     can_extend && available=true
+    if (( neighbors_at > 0 && now - neighbors_at <= 30 )); then nearby=$neighbors_json; fi
     {
         printf '%s %s %s %s ' "$now" "$deadline" "$phase" "$generation"
         printf '{"phase":"%s","generation":"%s","reason":"%s","notice":"%s","online":%s,"managed":%s,' \
@@ -302,9 +311,9 @@ publish() {
         diagnostics_json "$managed"
         printf '"cellStatus":"%s","simStatus":"%s","registration":"%s",' "$cell_status" "$sim_status" "$registration"
         printf '"firmware":"%s","refreshMode":"%s",' "$firmware" "$offered_refresh"
-        printf '"lock":%s,"serving":%s,"target":%s,"previous":%s,"carriers":[%s],' \
+        printf '"lock":%s,"serving":%s,"target":%s,"previous":%s,"carriers":[%s],"neighbors":[%s],' \
             "$(cell_json "$current")" "$(cell_json "$serving")" "$(cell_json "$target")" \
-            "$(cell_json "$before")" "$carriers_json"
+            "$(cell_json "$before")" "$carriers_json" "$nearby"
         printf '"peakCarriers":%d,"peakMhz":%s,"droppedBands":[%s],"caDegradedSince":%d,"autoRefresh":%s,' \
             "$peak_carriers" "$peak_mhz" "$dropped_bands" "$ca_degraded_since" "$ar_json"
         printf '"activeMask":"%s","savedMask":"%s","bandPlan":[%s],"extraBand":%d,"canExtend":%s,"bandError":%s,"offlineSince":%d}\n' \
@@ -322,10 +331,10 @@ snapshot() {
     previous_device=$(binding '')
     reason='' firmware='' serving='' carriers_json='' configured_carriers_json='' online=false link=false pending_lte=false rx_flow=false
     cell_status=unknown sim_status=unknown registration=unknown
-    if ! discover; then current='' active='' saved='' setup_timeout=0; return 1; fi
+    if ! discover; then current='' active='' saved='' setup_timeout=0 neighbors_at=0; return 1; fi
     if [[ $(binding '') != "$previous_device" ]]; then
         current='' active='' saved='' last_rx='' last_ping=0 previous_port='' band_unhealthy_since=0
-        split_queries=()
+        split_queries=() neighbor_queries=() neighbors_json='' neighbors_at=0
         reset_ca_track
     fi
     # This applies to cold starts too. Do not monitor a lock or use NAS while
@@ -381,6 +390,18 @@ snapshot() {
     if [[ -n $serving && $online != true ]]; then
         diagnose_registration
     fi
+    return 0
+}
+
+# Read-only. Only while LuCI or the CLI asks for status and the port just
+# returned a serving cell. Keep the last list briefly on a busy port.
+watch_neighbors() {
+    clock
+    if [[ -z $TTY || $cell_status != ok ]] || (( now > demand )); then
+        neighbors_at=0
+        return 0
+    fi
+    if (( now - neighbors_at >= 5 )) && sample_neighbors; then neighbors_at=$now; fi
     return 0
 }
 
@@ -792,6 +813,7 @@ main() {
         if (( now >= next )) && [[ $kind != idle || $phase == starting || $now -le $demand || $retry_at -gt 0 ]]; then
             snapshot || :
             evaluate
+            watch_neighbors
             publish
             interval=30
             (( lost > 0 || retry_at > 0 )) && interval=15

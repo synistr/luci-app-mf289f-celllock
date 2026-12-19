@@ -63,6 +63,9 @@ msgstr "B%d vorübergehend freigegeben"
 msgid "B%d will be allowed temporarily with this cell."
 msgstr "B%d wird für diese Zelle vorübergehend freigegeben."
 
+msgid "Band"
+msgstr "Band"
+
 msgid "Cancel"
 msgstr "Abbrechen"
 
@@ -108,6 +111,9 @@ msgstr "Prüfe jetzt die Verbindung. Ohne Bestätigung kehrt der Router zur vorh
 msgid "Checking the cell and internet access · %d s"
 msgstr "Prüfe Zelle und Internetzugang · %d s"
 
+msgid "Choose a saved cell"
+msgstr "Gespeicherte Zelle wählen"
+
 msgid "Close"
 msgstr "Schließen"
 
@@ -119,6 +125,9 @@ msgstr "Die Bestätigungsfrist ist abgelaufen. Die vorherige Auswahl wurde wiede
 
 msgid "Could not refresh carriers. Check the LTE connection."
 msgstr "Träger ließen sich nicht neu anfordern. Prüfe die LTE-Verbindung."
+
+msgid "Could not save the cell list. Check free space and the system log."
+msgstr "Die Zellliste konnte nicht gespeichert werden. Prüfe den freien Speicher und das Systemprotokoll."
 
 msgid "Could not save the selection. Check the available interfaces and ports."
 msgstr "Auswahl konnte nicht gespeichert werden. Prüfe die verfügbaren Schnittstellen und Ports."
@@ -189,8 +198,17 @@ msgstr "Modemverbindung"
 msgid "Modem lock"
 msgstr "Zellsperre"
 
+msgid "Name (optional)"
+msgstr "Name (optional)"
+
+msgid "Nearby cells"
+msgstr "Zellen in der Nähe"
+
 msgid "No AT port found on the QMI modem. Check the USB serial driver."
 msgstr "Am QMI-Modem wurde kein AT-Port gefunden. Prüfe den seriellen USB-Treiber."
+
+msgid "No saved cells yet"
+msgstr "Noch keine gespeicherten Zellen"
 
 msgid "No SIM detected. Check that the SIM is inserted."
 msgstr "Keine SIM-Karte erkannt. Prüfe, ob die SIM-Karte eingelegt ist."
@@ -215,6 +233,9 @@ msgstr "Nur Notrufe sind möglich."
 
 msgid "OpenWrt is changing the LTE connection. Modem access will resume automatically."
 msgstr "OpenWrt ändert die LTE-Verbindung. Der Modemzugriff wird automatisch fortgesetzt."
+
+msgid "Pick a carrier or nearby cell above, or enter EARFCN and PCI."
+msgstr "Wähle oben einen Träger oder eine Zelle in der Nähe oder gib EARFCN und PCI ein."
 
 msgid "Previous band mask restored"
 msgstr "Vorherige Bandmaske wiederhergestellt"
@@ -247,6 +268,9 @@ msgstr "LTE-Träger werden neu angefordert…"
 msgid "Registered on LTE, but the internet check failed."
 msgstr "Im LTE-Netz angemeldet, aber der Internettest ist fehlgeschlagen."
 
+msgid "Remove saved cell"
+msgstr "Gespeicherte Zelle entfernen"
+
 msgid "Remove the cell lock?"
 msgstr "Zellsperre aufheben?"
 
@@ -264,6 +288,21 @@ msgstr "Erneuter LTE-Verbindungsversuch"
 
 msgid "Review the report before sharing. Nothing is uploaded."
 msgstr "Prüfe den Bericht vor der Weitergabe. Es wird nichts hochgeladen."
+
+msgid "RSRP in dBm and RSRQ in dB, as measured by the modem. Cells on other frequencies can be missing."
+msgstr "RSRP in dBm und RSRQ in dB, wie vom Modem gemessen. Zellen auf anderen Frequenzen können fehlen."
+
+msgid "Save"
+msgstr "Speichern"
+
+msgid "Save cell"
+msgstr "Zelle speichern"
+
+msgid "Save this cell?"
+msgstr "Diese Zelle speichern?"
+
+msgid "Saved cells"
+msgstr "Gespeicherte Zellen"
 
 msgid "SIM PIN required. Check the PIN in the QMI interface settings."
 msgstr "SIM-PIN erforderlich. Prüfe die PIN in den Einstellungen der QMI-Schnittstelle."
@@ -283,9 +322,6 @@ msgstr "Zusatzträger"
 
 msgid "Secondary carrier dropped"
 msgstr "Zusatzträger weggefallen"
-
-msgid "Select a carrier above or enter a local cell."
-msgstr "Wähle oben einen Träger oder gib die Daten einer lokalen Zelle ein."
 
 msgid "Select the primary cell"
 msgstr "Hauptzelle auswählen"
@@ -416,6 +452,9 @@ msgstr "Ungetestete Modem-Firmware. Die automatische Wiederherstellung kann fehl
 msgid "Use anyway"
 msgstr "Trotzdem verwenden"
 
+msgid "Use EARFCN %d · PCI %d"
+msgstr "EARFCN %d · PCI %d übernehmen"
+
 msgid "Use the existing lock without reconnecting LTE."
 msgstr "Vorhandene Sperre ohne LTE-Neuverbindung übernehmen."
 
@@ -424,6 +463,9 @@ msgstr "Verwende ganze Zahlen. Für EARFCN gilt 0–65535 und für PCI 0–503."
 
 msgid "Waiting for OpenWrt to report the QMI interface status."
 msgstr "Warte auf den Status der QMI-Schnittstelle von OpenWrt."
+
+msgid "You can save up to 20 cells. Remove one first."
+msgstr "Du kannst bis zu 20 Zellen speichern. Entferne zuerst eine."
 
 msgid "You have read-only access."
 msgstr "Du hast nur Leserechte."

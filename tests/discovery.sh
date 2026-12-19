@@ -86,6 +86,28 @@ jsonfilter() { printf '%s\n' "$2"; [[ -n $data_dev ]]; }
     probe '1/+CME ERROR: 10'
 )
 echo "PASS  port ownership, debug result codes, competing echoes, duplicate and partial data"
+(
+    # Vendor "$" commands get the same echo and duplicate guards.
+    discover
+    TTY=$run/ttyUSB7 at_lock=$run/at.lock
+    touch "$TTY"
+    query='AT$QCRSRP?;$QCRSRQ?'
+    timeout() {
+        [[ $* == "-k 1 6 sms_tool -D -d $TTY at $query" ]] || return 42
+        printf '%s\r\n' "$answer"
+    }
+    rsrp='$QCRSRP: 290,100,"-097.40"' rsrq='$QCRSRQ: 290,100,"-12.60"'
+    answer="$query"$'\r\n'"$rsrp"$'\r\n\r\n'"$rsrq"$'\r\n\r\nOK'
+    eq "$(at "$query" | grep -c QCRSR)" 3
+    answer="$rsrp"$'\r\n'"$rsrp"$'\r\nOK'
+    reject at "$query"
+    eq "$(at "$query"; echo $?)" 75
+    answer=$'AT$QCSQ\r\n'"$rsrp"$'\r\nOK'
+    eq "$(at "$query"; echo $?)" 75
+    answer=$'+ZCELLINFO: 10000, 110, LTE B1, 100\r\nOK'
+    eq "$(at "$query"; echo $?)" 75
+)
+echo "PASS  neighbor queries reject foreign echoes, duplicate and unrelated records"
 
 at() {
     echo "$TTY $1" >> "$run/probes"

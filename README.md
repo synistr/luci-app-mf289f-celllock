@@ -4,16 +4,16 @@ Choose your primary LTE cell in LuCI or over SSH while keeping carrier aggregati
 
 ## Tested on
 
-MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) using raw IP or QMAP. The interface can have any name.
+MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) using raw IP or QMAP. The interface can have any name. A user also confirmed DNA FI modem firmware `BD_DNAFIMF289F1V1.0.0B11`.
 
 For other modem versions, select **Use anyway** in LuCI or run `mf289f-cell-ui allow-firmware` over SSH. Automatic recovery may fail on untested firmware.
 
 ## Install
 
-Run as root over SSH. This verifies the installer and adds a signed feed whose key APK trusts system-wide.
+Run as root over SSH. This verifies the installer and adds a signed feed whose key APK trusts system-wide. If another feed fails to update, for example a third-party feed without its key, the installer continues with the feeds that loaded.
 
 ```sh
-(f=$(mktemp) && trap 'rm -f "$f"' EXIT && wget -O "$f" https://synistr.github.io/luci-app-mf289f-celllock/install.sh && echo "c6ff7ec37d05127030dbc7780f09e995f975cdca617ebacccae964a0f4a561c4  $f" | sha256sum -c - && sh "$f")
+(f=$(mktemp) && trap 'rm -f "$f"' EXIT && wget -O "$f" https://synistr.github.io/luci-app-mf289f-celllock/install.sh && echo "4dd2f71ee1d2316e7c4cb75fc0204e3caac3da5ca76b559fd0c918738f8ba2df  $f" | sha256sum -c - && sh "$f")
 ```
 
 ## Use
@@ -21,12 +21,18 @@ Run as root over SSH. This verifies the installer and adds a signed feed whose k
 **Stay on LAN or local Wi-Fi.** Switching cells interrupts LTE. Automatic recovery was tested with a simulated modem.
 
 1. Open **Network → LTE cell lock** in LuCI.
-2. Select a carrier or enter the EARFCN and PCI. Leave **Temporary band** set to **None** for your first test.
+2. Select a carrier, a nearby cell or a saved cell, or enter the EARFCN and PCI. Leave **Temporary band** set to **None** for your first test.
 3. Click **Test lock**. Once internet access returns, you have **30 seconds** to keep the cell. Otherwise the router restores the previous selection.
 
 Use **Unlock** before uninstalling. A lock can survive a modem reboot.
 
 If OpenWrt is still connecting 75 seconds after a test changes the cell, the service asks OpenWrt to stop that setup before restoring the previous cell. It verifies the original interface and USB modem and waits until the interface is down. If another profile is active or OpenWrt cannot confirm the state, recovery waits and retries. Keep the router powered on and check the event log.
+
+### Nearby and saved cells
+
+While the page is open, the service reads `AT$QCRSRP?` and `AT$QCRSRQ?` every few seconds and lists the cells the modem measures, strongest first. Click a row to fill in its EARFCN and PCI. These queries are read-only and stop when nobody views the status. The list can be incomplete. If the modem rejects both queries, the list stays hidden.
+
+**Save cell** stores up to 20 cells with an optional name in `/etc/config/mf289f_celllock`. Saving a cell changes nothing on the modem. Over SSH, use `mf289f-cell-ui cells`, `mf289f-cell-ui save-cell 100 290 "Tower north"` and `mf289f-cell-ui remove-cell 100 290`.
 
 ### Modem connection
 
@@ -72,5 +78,7 @@ A single-cell lock (`QMI NAS 0x00AF`) suppresses neighbor cell measurement repor
 ```sh
 apk update && apk upgrade luci-app-mf289f-celllock
 ```
+
+If another feed is unavailable, apk stops. Fix or remove that feed, or run the install command again. It updates the app from the feeds that loaded and leaves other packages unchanged.
 
 ![LTE cell lock in LuCI with simulated carriers](assets/panel-en.png)

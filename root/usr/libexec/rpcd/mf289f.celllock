@@ -4,10 +4,23 @@ umask 077
 run=/var/run/mf289f-cell-ui
 
 if [[ $1 == list ]]; then
-    echo '{"status":{},"events":{},"diagnostics":{},"allow":{"generation":""},"test":{"generation":"","earfcn":0,"pci":0,"extraBand":0},"unlock":{"generation":""},"confirm":{"generation":""},"restore":{"generation":""},"refresh":{"generation":""},"autorefresh":{"generation":"","enabled":false},"configure":{"generation":"","interface":"","atPort":""}}'
+    echo '{"status":{},"events":{},"diagnostics":{},"cells":{},"savecell":{"earfcn":0,"pci":0,"name":""},"removecell":{"earfcn":0,"pci":0},"allow":{"generation":""},"test":{"generation":"","earfcn":0,"pci":0,"extraBand":0},"unlock":{"generation":""},"confirm":{"generation":""},"restore":{"generation":""},"refresh":{"generation":""},"autorefresh":{"generation":"","enabled":false},"configure":{"generation":"","interface":"","atPort":""}}'
     exit
 fi
 reject() { printf '{"error":"%s"}\n' "$1"; exit 0; }
+# Saved cells are configuration only and work while the service is stopped.
+case "$1/$2" in
+    call/cells|call/savecell|call/removecell)
+        . /usr/libexec/mf289f-celllock/modem.sh
+        . /usr/libexec/mf289f-celllock/cells.sh
+        [[ $2 != cells ]] || { cells_reply list; exit 0; }
+        payload=$(cat)
+        freq=$(jsonfilter -s "$payload" -e '@.earfcn') && pci=$(jsonfilter -s "$payload" -e '@.pci') || reject invalid
+        name=''
+        if [[ $2 == savecell ]]; then name=$(jsonfilter -s "$payload" -e '@.name' 2>/dev/null) || name=''; fi
+        cells_reply "${2%cell}" "$freq" "$pci" "$name"
+        exit 0 ;;
+esac
 [[ $1 == call && -d $run ]] || reject stopped
 read -r ticks _ </proc/uptime
 now=${ticks%%.*}

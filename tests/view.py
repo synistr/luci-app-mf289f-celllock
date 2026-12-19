@@ -48,8 +48,15 @@ window.state = {
         {earfcn:2850, pci:201, band:7, mhz:20},
         {earfcn:9460, pci:210, band:28, mhz:10},
         {earfcn:1801, pci:127, band:3, mhz:20}
+    ],
+    neighbors:[
+        {earfcn:100, pci:110, rsrp:-95, rsrq:-10},
+        {earfcn:100, pci:120, rsrp:-101.5, rsrq:-15.5},
+        {earfcn:2850, pci:201, rsrp:-99.2, rsrq:-9},
+        {earfcn:1801, pci:98, rsrp:-89.3, rsrq:null}
     ]
 };
+window.cells = [{earfcn:2850, pci:201, name:'Tower north'}];
 window.events = [
     {age:130, code:'started'}, {age:75, code:'testing', cell:state.serving},
     {age:32, code:'band_on',band:3, cell:state.serving}, {age:30, code:'connected', cell:state.serving},
@@ -58,6 +65,13 @@ window.events = [
 window.rpc = {declare: spec => async (...args) => {
     if (spec.method === 'status') return {state, remaining:29, queued:window.queued, age:window.age};
     if (spec.method === 'events') return {events};
+    if (spec.method === 'cells') return {cells};
+    if (spec.method === 'savecell' || spec.method === 'removecell') {
+        window.sent=[spec.method, ...args];
+        cells = cells.filter(c => c.earfcn !== args[0] || c.pci !== args[1]);
+        if (spec.method === 'savecell') cells.push({earfcn:args[0], pci:args[1], name:args[2]});
+        return {cells};
+    }
     if (spec.method === 'diagnostics') return {
         stale:false, diagnostics:{reason:'',cellStatus:'ok',queryMode:'combined'}, state
     };
@@ -95,6 +109,33 @@ with sync_playwright() as pw:
         allow = page.locator(".cl-note button")
         assert not allow.is_visible()
         assert page.locator(".mf-cell > :last-child").evaluate("el => el.matches('.cl-log')")
+        # Nearby cells: strongest first, roles from the carrier list, click to fill the form.
+        rows = page.locator(".cl-nearby tbody tr")
+        assert rows.count() == 4
+        assert rows.first.locator("td").all_inner_texts()[:3] == ["B3", "1801", "98"]
+        assert rows.first.locator("td").nth(4).inner_text() == "—"
+        roles = page.locator(".cl-nearby .cl-tag").all_inner_texts()
+        assert roles == (["Hauptträger", "Zusatzträger"] if locale == "de" else ["Primary", "Secondary"])
+        assert page.locator("#cell-earfcn").input_value() == "100"
+        rows.first.locator("td").nth(3).click()
+        assert [page.locator("#cell-earfcn").input_value(), page.locator("#cell-pci").input_value()] == ["1801", "98"]
+        assert rows.first.evaluate("el => el.classList.contains('cl-selected')")
+        # Saved cells: save with a name, pick from the list, remove.
+        save = page.locator(".cl-save")
+        assert save.inner_text() == ("Zelle speichern" if locale == "de" else "Save cell")
+        save.click()
+        page.locator("#cell-name").fill('  Hill "7"  ')
+        page.locator("#modal .important").click()
+        assert page.evaluate("sent") == ["savecell", 1801, 98, "Hill 7"]
+        page.locator("#cell-saved").select_option("1801/98")
+        assert page.locator("#cell-saved option").nth(2).inner_text() == "Hill 7 · B3 · EARFCN 1801 · PCI 98"
+        page.locator("#cell-saved").select_option("2850/201")
+        assert page.locator("#cell-pci").input_value() == "201"
+        assert save.inner_text() == ("Gespeicherte Zelle entfernen" if locale == "de" else "Remove saved cell")
+        save.click()
+        assert page.evaluate("sent") == ["removecell", 2850, 201]
+        assert page.locator("#cell-saved option").count() == 2
+        assert page.locator("#cell-saved").input_value() == ""
         page.locator(".cl-band").nth(1).click()
         page.locator("#cell-extra").select_option("3")
         page.locator(".cl-log summary").click()
@@ -179,7 +220,8 @@ with sync_playwright() as pw:
         page.evaluate("() => { state.bandPlan[3].saved=true; return refresh(); }")
         assert not page.locator("#cell-extra").is_visible()
         page.evaluate("() => { state.reason='legacy'; state.phase='blocked'; return refresh(); }")
-        assert not page.locator(".cl-fields:not(.cl-selection)").is_visible()
+        assert not page.locator(".cl-fields:not(.cl-selection):not(.cl-saved)").is_visible()
+        assert not page.locator(".cl-nearby").is_visible()
         assert page.locator(".cl-band").first.is_disabled()
         assert not allow.is_visible()
         page.evaluate("""() => {
@@ -244,6 +286,7 @@ with sync_playwright() as pw:
         }""", js)
         assert not allow.is_visible()
         assert not page.locator(".cl-selection").is_visible()
+        assert not page.locator(".cl-saved").is_visible()
         page.locator(".cl-log summary").click()
         page.locator(".cl-diagnostics").click()
         assert page.locator(".cl-report").is_visible()

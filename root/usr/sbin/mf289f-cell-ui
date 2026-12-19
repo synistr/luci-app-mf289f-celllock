@@ -3,13 +3,27 @@
 set -eu
 call() { ubus call mf289f.celllock "$@"; }
 usage() {
-    echo 'Usage: mf289f-cell-ui {status|events|diagnostics|select INTERFACE|- [AT_PORT|-]|allow-firmware|test EARFCN PCI [--band N]|confirm|restore|unlock|refresh|auto-refresh on|off}' >&2
+    echo 'Usage: mf289f-cell-ui {status|events|diagnostics|select INTERFACE|- [AT_PORT|-]|allow-firmware|test EARFCN PCI [--band N]|confirm|restore|unlock|refresh|auto-refresh on|off|cells|save-cell EARFCN PCI [NAME]|remove-cell EARFCN PCI}' >&2
     exit 2
 }
 action=${1:-status}
 extra=''
 case "$action" in
     status|events|diagnostics) call "$action"; exit ;;
+    cells) (( $# == 1 )) || usage; call cells; exit ;;
+    save-cell|remove-cell)
+        # Saved cells only change the list in LuCI. They need no confirmation.
+        . /usr/libexec/mf289f-celllock/modem.sh
+        . /usr/libexec/mf289f-celllock/cells.sh
+        args=3
+        [[ $action == remove-cell ]] || args=4
+        (( $# == 3 || $# == args )) && valid_cell "$2" "$3" && valid_cell_name "${4:-}" || usage
+        printf -v extra '{"earfcn":%d,"pci":%d' "$2" "$3"
+        [[ $action == remove-cell ]] || extra+=",\"name\":\"${4:-}\""
+        reply=$(call "${action/-/}" "$extra}")
+        echo "$reply"
+        jsonfilter -s "$reply" -e '@.cells' >/dev/null
+        exit ;;
     select)
         (( $# == 2 || $# == 3 )) || usage
         . /usr/libexec/mf289f-celllock/device.sh
