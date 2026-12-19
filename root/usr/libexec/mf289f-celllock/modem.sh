@@ -1,8 +1,5 @@
 # Bash library for the integrated MF289F modem.
 # Raw NAS operations are private to the worker. Hold qmi.lock across each exchange.
-# Modem revisions with a verified cell lock and readback. B11 was reported by a user.
-tested_fw=(BD_VDFDEMF289F1V1.0.0B05 BD_DNAFIMF289F1V1.0.0B11)
-FW=${tested_fw[0]}
 
 valid_cell() {
     [[ $1 =~ ^(0|[1-9][0-9]{0,4})$ && $2 =~ ^(0|[1-9][0-9]{0,2})$ ]] &&
@@ -175,21 +172,6 @@ modem_firmware() {
         revision=$line
     done <<< "$response"
     [[ -n $revision ]] && printf '%s\n' "$revision"
-}
-
-# A tested revision on the expected USB composition needs no opt-in.
-tested_revision() {
-    local fw
-    [[ $usb_id == *:1432 ]] || return 1
-    for fw in "${tested_fw[@]}"; do
-        [[ $firmware == "$fw" ]] && return 0
-    done
-    return 1
-}
-
-firmware_allowed() {
-    [[ -n $firmware ]] && { tested_revision ||
-        [[ $firmware == "$allowed_fw" && ( $usb_id == "$allowed_usb" || -z $allowed_usb ) ]]; }
 }
 
 legacy_active() {
@@ -504,8 +486,9 @@ lock_modem() {
     lock_operations || return 1
     exec 9>/var/lock/qmi.lock || return 1
     flock -w 5 9 || return 1
-    same_binding && network_status && ! legacy_active && firmware_allowed &&
-        [[ $(modem_firmware) == "$firmware" ]]
+    # Any revision works. The NAS readback after each write is the safeguard.
+    # The same revision must still answer on the same port.
+    same_binding && network_status && ! legacy_active && [[ -n $firmware && $(modem_firmware) == "$firmware" ]]
 }
 
 iface_up() {

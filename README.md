@@ -6,7 +6,7 @@ Choose your primary LTE cell in LuCI or over SSH while keeping carrier aggregati
 
 MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) using raw IP or QMAP. The interface can have any name. A user also confirmed DNA FI modem firmware `BD_DNAFIMF289F1V1.0.0B11`.
 
-For other modem versions, select **Use anyway** in LuCI or run `mf289f-cell-ui allow-firmware` over SSH. Automatic recovery may fail on untested firmware.
+Other modem firmware versions work without an opt-in. After every lock change the app reads the lock back from the modem and restores the previous selection if it does not match.
 
 ## Install
 

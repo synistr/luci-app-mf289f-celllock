@@ -14,7 +14,7 @@ trial_iface='' trial_device='' setup_timeout=0
 phase=starting notice='' reason='' current='' serving='' carriers_json='' configured_carriers_json='' online=false
 active='' saved='' link=false band_error=false pending_lte=false offered_refresh=''
 cell_status=unknown sim_status=unknown registration=unknown
-firmware='' allowed_fw='' allowed_usb='' auto_refresh=0
+firmware='' auto_refresh=0
 app_version=development
 [[ ! -r $here/version ]] || read -r app_version < "$here/version"
 deadline=0 lost=0 nocamp=0 generation='' last_key='' next=0 stop=0 demand=0
@@ -51,7 +51,7 @@ event() {
     } > "$run/events.new" && mv -f "$run/events.new" "$run/events"
 }
 
-# Remember an untested revision and optional auto-refresh across service restarts
+# Remember the USB port and optional auto-refresh across service restarts
 # only while responsible for a lock or rollback. Backwards-compatible with v0.2.0/v0.2.1.
 save_record() {
     local mode=$1 old=$2 new=$3 owner=$4 mask=${5:--} previous=${6:--} opts='' ar=$auto_refresh setup=''
@@ -67,7 +67,6 @@ save_record() {
             if [[ $kind == trial ]]; then setup=$trial_iface; else setup=$iface; fi
             [[ -z $setup ]] || opts+=" setup=$setup"
         fi
-        if ! tested_revision && firmware_allowed; then opts+=" fw=$firmware"; fi
         if (( ar == 1 )); then opts+=" ar=1"; fi
         printf '%s %s %s %s %s %s%s\n' "$mode" "$old" "$new" "$owner" "$mask" "$previous" "$opts" > "$journal.new" &&
             mv -f "$journal.new" "$journal" || return 1
@@ -80,7 +79,7 @@ save_record() {
 
 load_record() {
     [[ -e $journal ]] || return 0
-    local mode old new owner mask previous rest tok grant='' port='' setup='' ar=0 seen_fw=0 seen_ar=0
+    local mode old new owner mask previous rest tok port='' setup='' ar=0 seen_fw=0 seen_ar=0
     read -r mode old new owner mask previous rest < "$journal" &&
         [[ $mode =~ ^(trial|managed|clear)$ && $owner =~ ^[01]$ ]] &&
         valid_list "$old" && valid_list "$new" && [[ $new != 00 ]] || return 1
@@ -102,8 +101,8 @@ load_record() {
                 [[ $mode == trial && $old != "$new" && -z $setup ]] && valid_iface "${tok#setup=}" || return 1
                 setup=${tok#setup=} ;;
             fw=*)
+                # Firmware opt-in from v0.2.x. Every revision is allowed now.
                 (( seen_fw == 0 )) && valid_firmware "${tok#fw=}" || return 1
-                grant=${tok#fw=}
                 seen_fw=1 ;;
             ar=1)
                 (( seen_ar == 0 )) && [[ $mask != - || ( $mode == trial && $previous != - ) ]] || return 1
@@ -114,7 +113,7 @@ load_record() {
     done
     [[ -z $setup || -n $port ]] || return 1
     trial_iface=$setup trial_device='' setup_timeout=0
-    allowed_fw=$grant allowed_usb=$port owner_usb=$port
+    owner_usb=$port
     auto_refresh=$ar
     kind=$mode before=$old target=$new prior=$owner policy=$mask previous_policy=$previous
 }
@@ -242,15 +241,12 @@ refresh_mode() {
 # Build the shareable report from internal codes, counts and flags. Never
 # copy the full status, user-defined names, firmware, cell data or event log.
 diagnostics_json() {
-    local managed=$1 path=unknown revision=unknown setup=auto port=auto query=unknown lock=unknown ca=false masks=unavailable
+    local managed=$1 path=unknown setup=auto port=auto query=unknown lock=unknown ca=false masks=unavailable
     local nearby=unknown
     if [[ $link == true ]]; then
         if [[ $l3 == "$netdev" ]]; then path=direct; else path=stacked; fi
     elif [[ -n $TTY && $pending_lte == false ]]; then
         path=down
-    fi
-    if [[ -n $firmware ]]; then
-        if tested_revision; then revision=tested; else revision=other; fi
     fi
     if [[ -n $TTY && -n ${neighbor_queries[$TTY]:-} ]]; then
         nearby=${neighbor_queries[$TTY]}
@@ -271,8 +267,8 @@ diagnostics_json() {
     fi
     printf '"diagnostics":{"version":"%s","phase":"%s","reason":"%s","notice":"%s","managed":%s,' \
         "$app_version" "$phase" "$reason" "$notice" "$managed"
-    printf '"qmiCandidates":%d,"atCandidates":%d,"interfaceMode":"%s","portMode":"%s","firmwareClass":"%s",' \
-        "${#interfaces[@]}" "${#ports[@]}" "$setup" "$port" "$revision"
+    printf '"qmiCandidates":%d,"atCandidates":%d,"interfaceMode":"%s","portMode":"%s",' \
+        "${#interfaces[@]}" "${#ports[@]}" "$setup" "$port"
     printf '"dataPath":"%s","online":%s,"cellStatus":"%s","queryMode":"%s","neighborQuery":"%s","carrierData":%s,' \
         "$path" "$online" "$cell_status" "$query" "$nearby" "$ca"
     printf '"simStatus":"%s","registration":"%s","lockState":"%s","bandMasks":"%s","bandError":%s},' \
@@ -366,7 +362,6 @@ snapshot() {
         return 1
     fi
     saved=$(saved_mask) || saved=''
-    firmware_allowed || { reason=untested; return 1; }
     if [[ $link == true ]]; then
         if [[ $l3 != "$previous_l3" ]]; then last_rx='' last_ping=0; fi
         cur_rx=$(rx_bytes 2>/dev/null || echo '')
@@ -706,7 +701,7 @@ evaluate() {
 
 process_request() {
     local op key freq pci band extra previous=$current proposed
-    local previous_fw=$firmware previous_reason=$reason previous_device
+    local previous_fw=$firmware previous_device
     previous_device=$(binding)
     read -r op key freq pci band extra < "$run/request" || return
     [[ $key == "$generation" && ${band:-0} =~ ^(0|[1-9][0-9]?)$ && -z $extra ]] || { notice=stale; return; }
@@ -723,16 +718,6 @@ process_request() {
         return
     fi
     if [[ $previous_fw != "$firmware" || $previous != "$current" ]]; then notice=stale; return; fi
-    if [[ $op == allow && $previous_reason == untested && $reason == untested &&
-          ( $phase == blocked || $phase == recovery ) ]]; then
-        allowed_fw=$firmware allowed_usb=$usb_id
-        if [[ $kind != idle ]] && ! save_record "$kind" "$before" "$target" "$prior" "$policy" "$previous_policy"; then
-            allowed_fw='' allowed_usb='' reason=storage
-            return
-        fi
-        phase=starting reason='' notice=''
-        return
-    fi
     if [[ -n $reason ]]; then notice=stale; return; fi
     notice=''
     case "$phase/$op" in

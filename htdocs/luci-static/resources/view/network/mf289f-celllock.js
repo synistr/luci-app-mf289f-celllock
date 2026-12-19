@@ -17,7 +17,6 @@ const removeCell = method('removecell', [ 'earfcn', 'pci' ]);
 const maxCells = 20;
 const commands = {
 	configure: method('configure', [ 'generation', 'interface', 'atPort' ]),
-	allow: method('allow', [ 'generation' ]),
 	test: method('test', [ 'generation', 'earfcn', 'pci', 'extraBand' ]),
 	confirm: method('confirm', [ 'generation' ]),
 	restore: method('restore', [ 'generation' ]),
@@ -48,7 +47,6 @@ const messages = {
 	unidentified: _('Cannot read the modem firmware version.'),
 	at_busy: _('The AT port is busy. The service will retry automatically.'),
 	at_timeout: _('The modem did not respond in time. Check the AT port under Modem connection.'),
-	untested: _('Untested modem firmware. Automatic recovery may fail.'),
 	unreadable: _('Cannot read a supported cell list. Check the QMI connection.'),
 	legacy: _('The existing mf289f-celllock service controls this modem. This page is read-only while that service is running or enabled.'),
 	storage: _('Cannot read or save the recovery record. Check free space and the system log.'),
@@ -166,8 +164,7 @@ return view.extend({
 		const caDrop = E('span', { 'class': 'cl-drop', 'hidden': '' });
 		const bands = E('div', { 'class': 'cl-bands' });
 		const note = E('span');
-		const allow = button(_('Use anyway'), 'cbi-button-action', () => submit('allow'));
-		const message = E('div', { 'class': 'cl-note', 'role': 'status' }, [ note, allow ]);
+		const message = E('div', { 'class': 'cl-note', 'role': 'status' }, [ note ]);
 		const hint = E('p', { 'class': 'cl-hint' });
 		const progress = E('strong'), details = E('p');
 		const extra = E('select', { 'class': 'cbi-input-select', 'id': 'cell-extra' });
@@ -402,7 +399,6 @@ return view.extend({
 
 		function updateForm() {
 			updateSelection();
-			allow.disabled = !writable || pending || queued || allow.hidden;
 			const locked = !writable || pending || queued || state.phase !== 'ready' || !!state.reason;
 			const same = state.lock && state.lock.earfcn === +freq.value && state.lock.pci === +pci.value;
 			const invalid = !valid(freq, 65535) || !valid(pci, 503);
@@ -589,11 +585,11 @@ return view.extend({
 			saved.textContent = state.savedMask ? state.savedMask.replace(/^0+(?=.)/, '') : '—';
 			masks.hidden = !state.activeMask && !state.savedMask;
 			const changing = [ 'applying', 'connecting', 'trial', 'restoring', 'recovery', 'refreshing' ].includes(p);
-			const stale = data.age > 25 && (!changing || state.reason === 'untested');
+			const stale = data.age > 25 && !changing;
 			queued = !!data.queued || stale;
 			const cells = state.carriers || [];
 			current.textContent = state.serving ? pair(state.serving) : '—';
-			lock.textContent = !p || (state.reason && !state.lock && state.reason !== 'untested')
+			lock.textContent = !p || (state.reason && !state.lock)
 				? '—' : pair(state.lock);
 			width.textContent = cells.length
 				? (cells.length === 1 ? '1' : cells.length + 'CA') + ' · ' +
@@ -609,15 +605,13 @@ return view.extend({
 			showBands(cells);
 			cardActions.hidden = !state.lock || changing || p === 'blocked' || !p || !!state.reason;
 			caNote.hidden = !state.lock || !p;
-			const warning = !stale && (p === 'ready' || ['untested', 'unreadable'].includes(state.reason))
+			const warning = !stale && (p === 'ready' || state.reason === 'unreadable')
 				? modemWarning(state) : '';
 			const code = data.error || error || (state.notice === 'selection_failed' && state.notice) || state.reason ||
 				(stale ? 'starting' : '') || (!warning && ((state.bandError && 'band_failed') || (!changing && state.notice)));
 			message.hidden = !code && !warning && !(!changing && data.queued);
 			note.textContent = code ? messages[code] || messages.rpc : warning || _('Request queued…');
-			if (code === 'untested') note.textContent = state.firmware + ' · ' + messages.untested;
-			if (warning && (code === 'untested' || code === 'unreadable')) note.textContent += ' ' + warning;
-			allow.hidden = !writable || code !== 'untested' || ![ 'blocked', 'recovery' ].includes(p);
+			if (warning && code === 'unreadable') note.textContent += ' ' + warning;
 			error = '';
 			inputs.hidden = changing || p === 'blocked' || !p;
 			const neighbors = Array.isArray(state.neighbors) ? state.neighbors : [];
