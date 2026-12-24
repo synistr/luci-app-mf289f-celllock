@@ -13,7 +13,7 @@ tests/feed.sh
 tests/openwrt.sh
 ```
 
-The tools script verifies pinned SHA-256 digests before extracting apk-tools and building LuCI’s translation compiler. The standalone build uses the same package metadata, install rules and lifecycle hooks as the SDK recipe. To create just an APK, use `scripts/build.sh`. With no signing key this output is unsigned.
+The tools script verifies pinned SHA-256 digests before installing apk-tools and building LuCI’s translation compiler. The standalone build uses the same package metadata, install rules and lifecycle hooks as the SDK recipe. To create just an APK, use `scripts/build.sh`. With no signing key this output is unsigned.
 
 `tests/feed.sh` builds an isolated loopback feed under `dist/feed/` and deletes its disposable private key. This replaces any previous local feed output. The installer in `dist/release.md` is for the test container only. Do not install a test key on a router.
 
