@@ -92,7 +92,32 @@ h2 { font-size:24px; }
 .btn { min-height:2.55rem; }
 .important { background:#1262b5; border-color:#1262b5; color:white; }
 .btn:disabled { opacity:.5; }
+button { height:2.5rem; white-space:nowrap; }
+button + button { margin-left:.25em; }
+/* Rules for narrow screens from the OpenWrt 2020 and Proton2025 themes. */
+@media (max-width: 800px) {
+    table { display:flex; flex-direction:column; }
+    tr { display:block; border-bottom:1px solid; margin-bottom:.5em; padding-bottom:.5em; }
+    td { display:block; text-align:left !important; }
+    th { display:none; }
+    td[data-title]::before { content:attr(data-title) ": "; display:inline-block; min-width:100px; }
+}
 """
+# Every cell sits under its own heading, and no carrier tile spills over.
+layout = """() => {
+    const box = el => el.getBoundingClientRect();
+    const heads = [...document.querySelectorAll('.cl-table th')].map(box);
+    document.querySelectorAll('.cl-table td').forEach(cell => cell.dataset.title = 'Label');
+    const scroll = document.querySelector('.cl-scroll');
+    const rows = [...document.querySelectorAll('.cl-table tbody tr')].map(row => [...row.children].map(box));
+    return heads.length === 5 && heads.every(h => h.height > 0) && rows.length > 0 &&
+        rows.every(cells => cells.every((c, i) => Math.abs(c.left - heads[i].left) < 2 &&
+            Math.abs(c.right - heads[i].right) < 2 && Math.abs(c.top - cells[0].top) < 2)) &&
+        [...document.querySelectorAll('.cl-band')].every(b =>
+            b.scrollHeight <= b.clientHeight + 1 && b.scrollWidth <= b.clientWidth + 1) &&
+        scroll.scrollWidth <= scroll.clientWidth &&
+        document.documentElement.scrollWidth <= window.innerWidth;
+}"""
 
 with sync_playwright() as pw:
     exe = os.environ.get("CHROMIUM_PATH")
@@ -142,8 +167,9 @@ with sync_playwright() as pw:
         assert page.locator(".cl-events li").count() == 5
         if "--screenshots" in sys.argv:
             page.locator(".mf-cell").screenshot(path=root / "assets" / f"panel-{locale}.png")
-        page.set_viewport_size({"width": 345, "height": 780})
-        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        for width in (1120, 800, 720, 345):
+            page.set_viewport_size({"width": width, "height": 780})
+            assert page.evaluate(layout), width
         page.locator(".cl-diagnostics").click()
         preview = page.locator(".cl-report").inner_text()
         assert json.loads(preview) == {"stale": False, "diagnostics": {
@@ -279,6 +305,6 @@ with sync_playwright() as pw:
         page.locator(".cl-diagnostics").click()
         assert page.locator(".cl-report").is_visible()
         assert not errors, errors
-        print("PASS", locale, "view, mobile width, B3, log, confirmation, nearby and saved cells, any firmware and read-only mode")
+        print("PASS", locale, "view, theme rules at desktop, tablet and phone widths, B3, log, confirmation, nearby and saved cells, any firmware and read-only mode")
         page.close()
     browser.close()

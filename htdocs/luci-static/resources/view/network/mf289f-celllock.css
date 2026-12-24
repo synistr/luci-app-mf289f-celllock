@@ -36,6 +36,9 @@
 	flex-flow: column;
 	align-items: flex-start;
 	gap: .25rem;
+	height: auto;
+	margin: 0;
+	white-space: normal;
 	color: inherit;
 	border-radius: .5rem;
 	border: 1px solid var(--cl-border);
@@ -134,14 +137,21 @@
 .mf-cell .cl-saved label { flex: 3 1 14rem; }
 .mf-cell .cl-saved + .cl-fields { margin-top: .8rem; }
 .mf-cell .cl-scroll { overflow-x: auto; margin-top: .8rem; }
-.mf-cell .cl-table { width: 100%; border-collapse: collapse; }
+/* On narrow screens some themes hide headings, stack the cells of every table and add labels. */
+.mf-cell .cl-table { display: table; width: 100%; margin: 0; border-collapse: collapse; }
+.mf-cell .cl-table thead { display: table-header-group; }
+.mf-cell .cl-table tbody { display: table-row-group; }
+.mf-cell .cl-table tr { display: table-row; border: 0; }
 .mf-cell .cl-table th, .mf-cell .cl-table td {
+	display: table-cell;
 	padding: .5rem .6rem;
-	text-align: right;
+	text-align: right !important;
 	white-space: nowrap;
+	word-break: normal;
 	border-top: 1px solid var(--cl-border);
 }
-.mf-cell .cl-table th:first-child, .mf-cell .cl-table td:first-child { text-align: left; padding-left: .3rem; }
+.mf-cell .cl-table td::before, .mf-cell .cl-table td::after { content: none; }
+.mf-cell .cl-table th:first-child, .mf-cell .cl-table td:first-child { text-align: left !important; padding-left: .3rem; }
 .mf-cell .cl-table th { border-top: 0; font-weight: 600; opacity: .8; }
 .mf-cell .cl-table tbody tr { cursor: pointer; }
 .mf-cell .cl-table tbody tr.cl-locked { cursor: default; }

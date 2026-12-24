@@ -671,8 +671,10 @@ return view.extend({
 		loadCells();
 		poll.add(refresh, 2);
 		const metric = (title, value, extraNode) => E('div', {}, extraNode ? [ E('span', {}, title), value, extraNode ] : [ E('span', {}, title), value ]);
+		// LuCI versions the script URLs only. Without this a browser can keep the old styles after an update.
+		const version = L.env?.resource_version ? '?v=' + L.env.resource_version : '';
 		return E('div', { 'class': 'mf-cell' }, [
-			E('link', { 'rel': 'stylesheet', 'href': L.resource('view/network/mf289f-celllock.css') }),
+			E('link', { 'rel': 'stylesheet', 'href': L.resource('view/network/mf289f-celllock.css') + version }),
 			E('h2', {}, _('LTE cell lock')),
 			E('div', { 'class': 'cl-card' }, [
 				E('div', { 'class': 'cl-metrics' }, [
