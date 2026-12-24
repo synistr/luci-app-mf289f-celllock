@@ -14,7 +14,7 @@ Run as root over SSH. This verifies the installer and adds a signed feed whose k
 
 **Stay on LAN or local Wi-Fi.** Switching cells interrupts LTE. Automatic recovery was tested with a simulated modem.
 
-1. Open **Network → LTE cell lock** in LuCI.
+1. Open **Network → LTE cell lock** in LuCI. If another package adds a **Modem** menu, the page is listed there too.
 2. Select a carrier, a nearby cell or a saved cell, or enter the EARFCN and PCI. Leave **Temporary band** set to **None** for your first test.
 3. Click **Test lock**. Once internet access returns, you have **30 seconds** to keep the cell. Otherwise the router restores the previous selection.
 
@@ -49,6 +49,8 @@ For a GitHub issue, open **Event log → Show diagnostics** and review the repor
 ## Tested on
 
 MF289F Ver.A(T2) with Vodafone DE modem firmware `BD_VDFDEMF289F1V1.0.0B05`, OpenWrt 25.12.6 and a [QMI interface](https://github.com/synistr/zte-openwrt-flasher/blob/main/guides/03-wifi-lte-and-post-install.md) using raw IP or QMAP. The interface can have any name.
+
+The app accepts primary cells on B1, B3, B7, B8, B20, B28 and B38 if the modem's saved band mask includes them. B40 (TDD 2300) is not supported. It is missing from the LTE band lists in the Vodafone IT and DNA FI modem firmware and on the tested Vodafone DE modem.
 
 After every lock change the app reads the lock back from the modem and restores the previous selection if it does not match.
 
