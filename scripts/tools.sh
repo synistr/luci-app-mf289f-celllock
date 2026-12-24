@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the host tools from the OpenWrt 25.12.6 LuCI revision and Alpine APK.
+# Build the host tools from the OpenWrt 25.12.6 LuCI revision and the apk-tools release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .tools
@@ -8,14 +8,14 @@ src=$(mktemp -d)
 trap 'rm -rf "$src"' EXIT
 arch=$(uname -m)
 case "$arch" in
-    x86_64) hash=fcae260cc4d023fa49bb1f525e9acfd784fdce79d1f32aaf2d794835ada02932 ;;
-    aarch64) hash=6e504936e5fe2dd47ac711b9eb1fae58f175a16aef81aa1c2cca38fa1c04ab90 ;;
+    x86_64) hash=624f884f2fa0aa63ddeabc598fe2e37674d477a14d4b97fd0376f9102a8adb7b ;;
+    aarch64) hash=d1ff7334a6282b882fbac54e6d1cbace24c7336479ecad4a688e7701e86798c8 ;;
     *) echo "Unsupported build host: $arch" >&2; exit 1 ;;
 esac
-curl -fsSL --retry 3 "https://dl-cdn.alpinelinux.org/alpine/v3.23/main/$arch/apk-tools-static-3.0.12-r0.apk" -o "$src/static.apk"
-echo "$hash  $src/static.apk" | sha256sum -c -
-tar -xzf "$src/static.apk" -C "$src" --warning=no-unknown-keyword sbin/apk.static
-install -m 755 "$src/sbin/apk.static" apk.static
+# Alpine's package mirror drops old versions. The apk-tools releases keep them.
+curl -fsSL --retry 3 "https://gitlab.alpinelinux.org/api/v4/projects/5/packages/generic/v3.0.12/$arch/apk.static" -o "$src/apk.static"
+echo "$hash  $src/apk.static" | sha256sum -c -
+install -m 755 "$src/apk.static" apk.static
 luci=https://raw.githubusercontent.com/openwrt/luci/75a306df84a020c57a631ef5b4c02ace56d93387/modules/luci-base/src
 (
     cd "$src"
